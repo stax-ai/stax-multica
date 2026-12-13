@@ -13,7 +13,7 @@ import { paths, type WorkspacePaths } from "./paths";
  * [workspaceSlug]/layout.tsx. apps/desktop populates it from react-router's
  * `useParams()` in the workspace route layout.
  *
- * packages/core/ cannot import next/navigation or react-router-dom directly,
+ * packages/core/ cannot import next/navigation or react-router directly,
  * so the slug arrives via this Context — mirroring how WorkspaceIdProvider
  * already works for workspace IDs.
  */

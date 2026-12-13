@@ -28,16 +28,16 @@ const STORE_FACTORY_IMPORTS = ["zustand", "zustand/vanilla"].map((name) => ({
 }));
 const ROUTER_IMPORT_PATTERNS = [
   {
-    regex: "^(next|react-router-dom)(/.*)?$",
+    regex: "^(next|react-router)(/.*)?$",
     message:
-      "packages/views is shared by web and desktop: do not import next/* or react-router-dom. Use NavigationAdapter, useNavigation(), and <AppLink>.",
+      "packages/views is shared by web and desktop: do not import next/* or react-router. Use NavigationAdapter, useNavigation(), and <AppLink>.",
   },
 ];
 const NO_ROUTER_MOCK = {
   selector:
-    "CallExpression[callee.object.name='vi'][callee.property.name='mock'] > Literal[value=/^(next(\\/.*)?|react-router-dom)$/]",
+    "CallExpression[callee.object.name='vi'][callee.property.name='mock'] > Literal[value=/^(next(\\/.*)?|react-router)$/]",
   message:
-    "Views tests must not mock next/* or react-router-dom. Provide a NavigationAdapter test wrapper instead.",
+    "Views tests must not mock next/* or react-router. Provide a NavigationAdapter test wrapper instead.",
 };
 
 export default [

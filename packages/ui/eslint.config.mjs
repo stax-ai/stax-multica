@@ -12,7 +12,7 @@ const UI_BOUNDARY_IMPORT_PATTERNS = [
       "packages/ui must stay independent of @multica/core and @multica/views. Pass data or handlers in via props.",
   },
   {
-    regex: "^(next|react-router-dom)(/.*)?$",
+    regex: "^(next|react-router)(/.*)?$",
     message:
       "packages/ui is framework-agnostic: keep router/framework imports in apps/web or apps/desktop.",
   },

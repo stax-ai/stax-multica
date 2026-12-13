@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { AgentDetailPage as SharedAgentDetailPage } from "@multica/views/agents";
 
 export function AgentDetailPage() {

@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { AiBuilderSessionPage as SharedAiBuilderSessionPage } from "@multica/views/agents";
 
 export function AiBuilderSessionPage() {
