@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { IssueDetailRoute } from "@multica/views/issues/components";
 
 export function IssueDetailPage({ onDelete }: { onDelete?: () => void }) {

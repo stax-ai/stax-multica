@@ -12,9 +12,9 @@ async function ruleCount(eslint, code, filePath, ruleId) {
   return result.messages.filter((m) => m.ruleId === ruleId).length;
 }
 
-test("packages/ui rejects @multica/core, @multica/views, next/*, and react-router-dom imports", async () => {
+test("packages/ui rejects @multica/core, @multica/views, next/*, and react-router imports", async () => {
   const eslint = eslintFor("../../packages/ui");
-  for (const mod of ["@multica/core", "@multica/core/types", "@multica/views/layout", "next/link", "react-router-dom"]) {
+  for (const mod of ["@multica/core", "@multica/core/types", "@multica/views/layout", "next/link", "react-router"]) {
     assert.equal(
       await ruleCount(eslint, `import { x } from "${mod}";\nexport { x };\n`, "components/ui/probe.tsx", "no-restricted-imports"),
       1,
@@ -27,9 +27,9 @@ test("packages/ui rejects @multica/core, @multica/views, next/*, and react-route
   );
 });
 
-test("packages/views rejects next/* and react-router-dom in source and tests, plus vi.mock of routers", async () => {
+test("packages/views rejects next/* and react-router in source and tests, plus vi.mock of routers", async () => {
   const eslint = eslintFor("../../packages/views");
-  for (const mod of ["next/navigation", "next/link", "react-router-dom"]) {
+  for (const mod of ["next/navigation", "next/link", "react-router"]) {
     assert.equal(
       await ruleCount(eslint, `import { x } from "${mod}";\nexport { x };\n`, "issues/probe.tsx", "no-restricted-imports"),
       1,

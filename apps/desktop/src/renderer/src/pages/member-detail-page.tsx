@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { MemberDetailPage as SharedMemberDetailPage } from "@multica/views/members";
 
 export function MemberDetailPage() {

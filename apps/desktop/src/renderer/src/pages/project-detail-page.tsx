@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { ProjectDetail } from "@multica/views/projects/components";
 import { IssueViewUrlSync } from "@/platform/issue-view-tabs";
 

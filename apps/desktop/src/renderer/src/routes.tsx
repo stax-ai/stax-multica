@@ -1,6 +1,6 @@
 import { lazy, useLayoutEffect } from "react";
-import { createMemoryRouter, Outlet, useLocation } from "react-router-dom";
-import type { RouteObject } from "react-router-dom";
+import { createMemoryRouter, Outlet, useLocation } from "react-router";
+import type { RouteObject } from "react-router";
 import { WorkspaceRouteLayout } from "./components/workspace-route-layout";
 import { DesktopRouteErrorPage } from "./components/route-error-page";
 import { IssueViewUrlSync } from "./platform/issue-view-tabs";

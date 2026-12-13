@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { isRouteErrorResponse, useLocation, useRouteError } from "react-router-dom";
+import { isRouteErrorResponse, useLocation, useRouteError } from "react-router";
 import { AlertTriangle, Compass, RotateCw, Send, X } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { useT } from "@multica/views/i18n";

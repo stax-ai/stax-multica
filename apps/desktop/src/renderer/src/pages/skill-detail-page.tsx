@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { SkillDetailPage as SharedSkillDetailPage } from "@multica/views/skills";
 
 export function SkillDetailPage() {
