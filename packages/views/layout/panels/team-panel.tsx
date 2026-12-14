@@ -2,7 +2,7 @@
 
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, BarChart3, BookOpenText, Bot, MessageSquare, Monitor, Plug, Plus, User, UserPlus, Users } from "@multica/ui/icons";
+import { ArrowUpRight, BarChart3, BookOpenText, Bot, Building2, MessageSquare, Monitor, Plug, Plus, User, UserPlus, Users } from "@multica/ui/icons";
 import { DropdownMenuItem } from "@multica/ui/components/ui/dropdown-menu";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "@multica/ui/components/common/actor-avatar";
@@ -10,6 +10,8 @@ import { IconButton } from "@multica/ui/components/common/icon-button";
 import { agentTaskSnapshotOptions, type AgentPresenceDetail } from "@multica/core/agents";
 import { useAgentsViewStore } from "@multica/core/agents/stores";
 import { useAuthStore } from "@multica/core/auth";
+import { useFeatureEnabled } from "@multica/core/config";
+import { FACTORY_FLOOR_FLAG } from "@multica/core/feature-flags/keys";
 import { useChatStore } from "@multica/core/chat";
 import { appsOverviewOptions } from "@multica/core/connected-apps";
 import { canAssignAgentToIssue } from "@multica/core/permissions";
@@ -409,6 +411,7 @@ export function TeamPanel() {
   const { data: skills = [] } = useQuery({ ...skillListOptions(wsId), enabled: !!wsId });
   const { data: runtimes = [] } = useQuery({ ...runtimeListOptions(wsId), enabled: !!wsId });
   const appsAvailable = useComposioAvailable();
+  const factoryEnabled = useFeatureEnabled(FACTORY_FLOOR_FLAG, false);
   const machineCounts = useMemo(() => {
     const machines = buildRuntimeMachines(runtimes, { now: Date.now() }).filter(
       (machine) => !machine.runtimes.every((runtime) => runtime.provider === "qoder_cloud"),
@@ -625,6 +628,14 @@ export function TeamPanel() {
               label={t(($) => $.nav.usage)}
               active={isPathWithin(pathname, p.usage())}
             />
+            {factoryEnabled && (
+              <PanelLink
+                href={p.factory()}
+                icon={<Building2 />}
+                label={t(($) => $.nav.factory)}
+                active={isPathWithin(pathname, p.factory())}
+              />
+            )}
           </PanelList>
         </PanelSection>
       </PanelBody>

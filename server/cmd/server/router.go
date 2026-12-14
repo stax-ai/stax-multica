@@ -2431,6 +2431,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.With(handler.RequireHumanActor).Post("/{owner}/{repo}/{number}/handoff", h.HandOffPullRequest)
 			})
 
+			// Factory floor (flagged; 404 while factory_floor is off): read-only.
+			r.With(h.RequireFactoryFloor).Get("/api/factory", h.GetFactory)
+
 			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).
 			r.With(handler.RequireHumanActor).Get("/api/mcp/logs", h.ListMCPCallLogs)
 

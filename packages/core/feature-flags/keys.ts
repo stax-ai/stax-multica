@@ -3,6 +3,8 @@ export const PLUGINS_V1_FLAG = "plugins_v1";
 export const AGENT_POOLS_V1_FLAG = "agent_pools_v1";
 // Deployment-wide PR hub; off by default.
 export const PR_HUB_FLAG = "pr_hub";
+// Deployment-wide read-only factory floor page; on by default.
+export const FACTORY_FLOOR_FLAG = "factory_floor";
 export const BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG =
   "billing_workspace_subscriptions";
 // Guests (MUL-9420): free, seatless members limited to shared projects. Not a

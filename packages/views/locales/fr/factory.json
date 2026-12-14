@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "Atelier",
+    "disabled": "L'atelier est désactivé sur ce serveur.",
+    "loading": "Chargement de l'atelier",
+    "unavailable": "Impossible de charger l'atelier."
+  },
+  "floor": {
+    "label": "Atelier en 3D",
+    "summary": "En cours : {{working}} · Bloqués : {{stuck}}",
+    "hint": "Faites glisser pour tourner, faites défiler pour zoomer, cliquez sur une boîte ou un agent",
+    "tour": "Visite",
+    "stop_tour": "Arrêter la visite",
+    "reset": "Réinitialiser la vue",
+    "inbox": "Entrée",
+    "shipped": "Livrés cette semaine : {{count}}",
+    "idle": "au repos",
+    "no_agents": "Aucun agent pour l'instant. Créez-en un pour lancer la chaîne.",
+    "no_webgl": "Ce navigateur ne peut pas afficher l'atelier en 3D."
+  },
+  "card": {
+    "working": "En cours",
+    "waiting": "En attente de son tour",
+    "blocked": "Bloqué, il faut une personne",
+    "for": "depuis {{duration}}",
+    "napping": "Rien sur le bureau. Petite sieste.",
+    "close": "Fermer",
+    "open": "Ouvrir le ticket"
+  },
+  "needs": {
+    "title": "Besoin d'une personne",
+    "count": "En attente d'une personne : {{count}}",
+    "none": "Personne n'est bloqué pour le moment.",
+    "waiting": "en attente depuis {{duration}}",
+    "asks": "{{name}} demande",
+    "no_question": "Aucune question n'a été laissée sur le ticket.",
+    "open": "Ouvrir le ticket"
+  },
+  "board": {
+    "title": "Qui fait quoi",
+    "count": "Tickets sur la chaîne : {{count}}",
+    "empty": "Rien ici. Sieste.",
+    "step": "Étape {{step}} sur {{total}}",
+    "working": "En cours",
+    "waiting": "En attente"
+  },
+  "duration": {
+    "m": "{{m}} min",
+    "hm": "{{h}} h {{m}} min",
+    "dh": "{{d}} j {{h}} h"
+  }
+}

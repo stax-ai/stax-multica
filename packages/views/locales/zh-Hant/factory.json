@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "工廠車間",
+    "disabled": "此伺服器已關閉工廠車間。",
+    "loading": "正在載入工廠車間",
+    "unavailable": "無法載入工廠車間。"
+  },
+  "floor": {
+    "label": "3D 工廠車間",
+    "summary": "工作中：{{working}} · 受阻：{{stuck}}",
+    "hint": "拖曳旋轉，捲動縮放，點擊箱子或代理",
+    "tour": "巡覽",
+    "stop_tour": "停止巡覽",
+    "reset": "重設檢視",
+    "inbox": "收件",
+    "shipped": "本週交付：{{count}}",
+    "idle": "閒置",
+    "no_agents": "還沒有代理。建立一個即可啟動產線。",
+    "no_webgl": "此瀏覽器無法顯示 3D 車間。"
+  },
+  "card": {
+    "working": "正在處理",
+    "waiting": "等待輪到它",
+    "blocked": "受阻，需要人來處理",
+    "for": "已 {{duration}}",
+    "napping": "桌上沒事，正在打盹。",
+    "close": "關閉",
+    "open": "開啟事項"
+  },
+  "needs": {
+    "title": "需要人來處理",
+    "count": "等待人工處理：{{count}}",
+    "none": "目前沒有卡住的事項。",
+    "waiting": "已等待 {{duration}}",
+    "asks": "{{name}} 提問",
+    "no_question": "事項上沒有留下問題。",
+    "open": "開啟事項"
+  },
+  "board": {
+    "title": "誰在做什麼",
+    "count": "產線上的事項：{{count}}",
+    "empty": "這裡空空的，正在打盹。",
+    "step": "第 {{step}} 步，共 {{total}} 步",
+    "working": "工作中",
+    "waiting": "等待中"
+  },
+  "duration": {
+    "m": "{{m}} 分鐘",
+    "hm": "{{h}} 小時 {{m}} 分鐘",
+    "dh": "{{d}} 天 {{h}} 小時"
+  }
+}

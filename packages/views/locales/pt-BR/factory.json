@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "Chão de fábrica",
+    "disabled": "O chão de fábrica está desativado neste servidor.",
+    "loading": "Carregando o chão de fábrica",
+    "unavailable": "Não foi possível carregar o chão de fábrica."
+  },
+  "floor": {
+    "label": "Chão de fábrica em 3D",
+    "summary": "Trabalhando: {{working}} · Bloqueadas: {{stuck}}",
+    "hint": "Arraste para girar, role para ampliar, clique em uma caixa ou em um agente",
+    "tour": "Tour",
+    "stop_tour": "Parar tour",
+    "reset": "Redefinir visão",
+    "inbox": "Entrada",
+    "shipped": "Entregues nesta semana: {{count}}",
+    "idle": "livre",
+    "no_agents": "Ainda não há agentes. Crie um para iniciar a linha.",
+    "no_webgl": "Este navegador não consegue mostrar o chão de fábrica em 3D."
+  },
+  "card": {
+    "working": "Trabalhando nisso",
+    "waiting": "Aguardando a vez",
+    "blocked": "Bloqueada, precisa de uma pessoa",
+    "for": "há {{duration}}",
+    "napping": "Nada na mesa. Tirando um cochilo.",
+    "close": "Fechar",
+    "open": "Abrir issue"
+  },
+  "needs": {
+    "title": "Precisa de uma pessoa",
+    "count": "Aguardando uma pessoa: {{count}}",
+    "none": "Ninguém está travado agora.",
+    "waiting": "aguardando há {{duration}}",
+    "asks": "{{name}} pergunta",
+    "no_question": "Nenhuma pergunta foi deixada na issue.",
+    "open": "Abrir issue"
+  },
+  "board": {
+    "title": "Quem está com o quê",
+    "count": "Issues na linha: {{count}}",
+    "empty": "Nada aqui. Cochilando.",
+    "step": "Etapa {{step}} de {{total}}",
+    "working": "Trabalhando",
+    "waiting": "Aguardando"
+  },
+  "duration": {
+    "m": "{{m}} min",
+    "hm": "{{h}} h {{m}} min",
+    "dh": "{{d}} d {{h}} h"
+  }
+}

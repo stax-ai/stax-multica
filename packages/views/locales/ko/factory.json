@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "공장 현장",
+    "disabled": "이 서버에서는 공장 현장이 꺼져 있습니다.",
+    "loading": "공장 현장 불러오는 중",
+    "unavailable": "공장 현장을 불러오지 못했습니다."
+  },
+  "floor": {
+    "label": "3D 공장 현장",
+    "summary": "작업 중: {{working}} · 막힘: {{stuck}}",
+    "hint": "드래그해서 회전, 스크롤해서 확대, 상자나 에이전트를 클릭",
+    "tour": "둘러보기",
+    "stop_tour": "둘러보기 중지",
+    "reset": "보기 초기화",
+    "inbox": "접수",
+    "shipped": "이번 주 출고: {{count}}",
+    "idle": "대기",
+    "no_agents": "아직 에이전트가 없습니다. 하나 만들면 라인이 시작됩니다.",
+    "no_webgl": "이 브라우저에서는 3D 현장을 표시할 수 없습니다."
+  },
+  "card": {
+    "working": "작업 중",
+    "waiting": "차례 대기 중",
+    "blocked": "막힘, 사람이 필요함",
+    "for": "{{duration}} 동안",
+    "napping": "책상이 비어 있어요. 낮잠 중.",
+    "close": "닫기",
+    "open": "이슈 열기"
+  },
+  "needs": {
+    "title": "사람이 필요함",
+    "count": "사람을 기다리는 항목: {{count}}",
+    "none": "지금은 막힌 항목이 없습니다.",
+    "waiting": "{{duration}} 대기 중",
+    "asks": "{{name}}의 질문",
+    "no_question": "이슈에 남겨진 질문이 없습니다.",
+    "open": "이슈 열기"
+  },
+  "board": {
+    "title": "누가 무엇을 하는지",
+    "count": "라인 위의 이슈: {{count}}",
+    "empty": "여기는 비어 있어요. 낮잠 중.",
+    "step": "{{total}}단계 중 {{step}}단계",
+    "working": "작업 중",
+    "waiting": "대기 중"
+  },
+  "duration": {
+    "m": "{{m}}분",
+    "hm": "{{h}}시간 {{m}}분",
+    "dh": "{{d}}일 {{h}}시간"
+  }
+}

@@ -26,6 +26,7 @@ import jaUi from "./ja/ui.json";
 import jaSquads from "./ja/squads.json";
 import jaBilling from "./ja/billing.json";
 import jaPulls from "./ja/pulls.json";
+import jaFactory from "./ja/factory.json";
 
 const resources: LocaleResources = {
   docs: jaDocs,
@@ -55,6 +56,7 @@ const resources: LocaleResources = {
   squads: jaSquads,
   billing: jaBilling,
   pulls: jaPulls,
+  factory: jaFactory,
 };
 
 export default resources;

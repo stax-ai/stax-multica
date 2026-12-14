@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "Planta de la fábrica",
+    "disabled": "La planta de la fábrica está desactivada en este servidor.",
+    "loading": "Cargando la planta de la fábrica",
+    "unavailable": "No se pudo cargar la planta de la fábrica."
+  },
+  "floor": {
+    "label": "Planta de la fábrica en 3D",
+    "summary": "Trabajando: {{working}} · Bloqueadas: {{stuck}}",
+    "hint": "Arrastra para girar, desplaza para acercar, haz clic en una caja o un agente",
+    "tour": "Recorrido",
+    "stop_tour": "Detener recorrido",
+    "reset": "Restablecer vista",
+    "inbox": "Entrada",
+    "shipped": "Enviadas esta semana: {{count}}",
+    "idle": "libre",
+    "no_agents": "Aún no hay agentes. Crea uno para iniciar la línea.",
+    "no_webgl": "Este navegador no puede mostrar la planta en 3D."
+  },
+  "card": {
+    "working": "Trabajando en ello",
+    "waiting": "Esperando su turno",
+    "blocked": "Bloqueada, necesita a una persona",
+    "for": "desde hace {{duration}}",
+    "napping": "Nada en el escritorio. Tomando una siesta.",
+    "close": "Cerrar",
+    "open": "Abrir incidencia"
+  },
+  "needs": {
+    "title": "Necesita a una persona",
+    "count": "Esperando a una persona: {{count}}",
+    "none": "Nadie está atascado ahora.",
+    "waiting": "esperando {{duration}}",
+    "asks": "{{name}} pregunta",
+    "no_question": "No se dejó ninguna pregunta en la incidencia.",
+    "open": "Abrir incidencia"
+  },
+  "board": {
+    "title": "Quién hace qué",
+    "count": "Incidencias en la línea: {{count}}",
+    "empty": "Nada aquí. Siesta.",
+    "step": "Paso {{step}} de {{total}}",
+    "working": "Trabajando",
+    "waiting": "Esperando"
+  },
+  "duration": {
+    "m": "{{m}} min",
+    "hm": "{{h}} h {{m}} min",
+    "dh": "{{d}} d {{h}} h"
+  }
+}

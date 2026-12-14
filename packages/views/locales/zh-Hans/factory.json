@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "工厂车间",
+    "disabled": "此服务器已关闭工厂车间。",
+    "loading": "正在加载工厂车间",
+    "unavailable": "无法加载工厂车间。"
+  },
+  "floor": {
+    "label": "3D 工厂车间",
+    "summary": "工作中：{{working}} · 受阻：{{stuck}}",
+    "hint": "拖动旋转，滚动缩放，点击箱子或智能体",
+    "tour": "巡览",
+    "stop_tour": "停止巡览",
+    "reset": "重置视图",
+    "inbox": "收件",
+    "shipped": "本周交付：{{count}}",
+    "idle": "空闲",
+    "no_agents": "还没有智能体。创建一个即可启动产线。",
+    "no_webgl": "此浏览器无法显示 3D 车间。"
+  },
+  "card": {
+    "working": "正在处理",
+    "waiting": "等待轮到它",
+    "blocked": "受阻，需要人来处理",
+    "for": "已 {{duration}}",
+    "napping": "桌上没活，正在打盹。",
+    "close": "关闭",
+    "open": "打开事项"
+  },
+  "needs": {
+    "title": "需要人来处理",
+    "count": "等待人工处理：{{count}}",
+    "none": "目前没有卡住的事项。",
+    "waiting": "已等待 {{duration}}",
+    "asks": "{{name}} 提问",
+    "no_question": "事项上没有留下问题。",
+    "open": "打开事项"
+  },
+  "board": {
+    "title": "谁在做什么",
+    "count": "产线上的事项：{{count}}",
+    "empty": "这里空空的，正在打盹。",
+    "step": "第 {{step}} 步，共 {{total}} 步",
+    "working": "工作中",
+    "waiting": "等待中"
+  },
+  "duration": {
+    "m": "{{m}} 分钟",
+    "hm": "{{h}} 小时 {{m}} 分钟",
+    "dh": "{{d}} 天 {{h}} 小时"
+  }
+}

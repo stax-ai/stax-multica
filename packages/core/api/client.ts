@@ -352,6 +352,7 @@ import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
 import { parseWithFallback } from "./schema";
+import { EMPTY_FACTORY, FactorySchema, type Factory } from "../factory/schema";
 import { getApiRequestObserver } from "./request-observer";
 import {
   RuntimeProfileSchema,
@@ -6325,6 +6326,11 @@ export class ApiClient {
   private pullPath(repo: string, number: number): string {
     const [owner = "", name = ""] = repo.split("/");
     return `/api/pull-requests/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${number}`;
+  }
+
+  async getFactory(): Promise<Factory> {
+    const raw = await this.fetch<unknown>("/api/factory");
+    return parseWithFallback(raw, FactorySchema, EMPTY_FACTORY, { endpoint: "GET /api/factory" });
   }
 
   async listPulls(): Promise<PullsListResponse> {

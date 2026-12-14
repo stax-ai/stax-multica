@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "Factory floor",
+    "disabled": "The factory floor is turned off on this server.",
+    "loading": "Loading the factory floor",
+    "unavailable": "Could not load the factory floor."
+  },
+  "floor": {
+    "label": "3D factory floor",
+    "summary": "Working: {{working}} · Blocked: {{stuck}}",
+    "hint": "Drag to turn, scroll to zoom, click a box or an agent",
+    "tour": "Tour",
+    "stop_tour": "Stop tour",
+    "reset": "Reset view",
+    "inbox": "Inbox",
+    "shipped": "Shipped this week: {{count}}",
+    "idle": "idle",
+    "no_agents": "No agents yet. Create one to start the line.",
+    "no_webgl": "This browser can't show the 3D floor."
+  },
+  "card": {
+    "working": "Working on it",
+    "waiting": "Waiting its turn",
+    "blocked": "Blocked, needs a person",
+    "for": "for {{duration}}",
+    "napping": "Nothing on the desk. Taking a nap.",
+    "close": "Close",
+    "open": "Open issue"
+  },
+  "needs": {
+    "title": "Needs a human",
+    "count": "Waiting on a person: {{count}}",
+    "none": "Nobody is stuck right now.",
+    "waiting": "waiting {{duration}}",
+    "asks": "{{name}} asks",
+    "no_question": "No question was left on the issue.",
+    "open": "Open issue"
+  },
+  "board": {
+    "title": "Who's on what",
+    "count": "Issues on the line: {{count}}",
+    "empty": "Nothing here. Napping.",
+    "step": "Step {{step}} of {{total}}",
+    "working": "Working",
+    "waiting": "Waiting"
+  },
+  "duration": {
+    "m": "{{m}}m",
+    "hm": "{{h}}h {{m}}m",
+    "dh": "{{d}}d {{h}}h"
+  }
+}
