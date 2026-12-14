@@ -167,6 +167,7 @@
     "./github/queries": "./github/queries.ts",
     "./github/repo-ref": "./github/repo-ref.ts",
     "./github/stars": "./github/stars.ts",
+    "./factory": "./factory/index.ts",
     "./pulls": "./pulls/index.ts",
     "./pulls/queries": "./pulls/queries.ts",
     "./pulls/mutations": "./pulls/mutations.ts",

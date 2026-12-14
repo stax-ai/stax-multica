@@ -26,6 +26,7 @@ import ruUi from "./ru/ui.json";
 import ruSquads from "./ru/squads.json";
 import ruBilling from "./ru/billing.json";
 import ruPulls from "./ru/pulls.json";
+import ruFactory from "./ru/factory.json";
 
 const resources: LocaleResources = {
   docs: ruDocs,
@@ -55,6 +56,7 @@ const resources: LocaleResources = {
   squads: ruSquads,
   billing: ruBilling,
   pulls: ruPulls,
+  factory: ruFactory,
 };
 
 export default resources;

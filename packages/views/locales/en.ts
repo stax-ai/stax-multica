@@ -26,6 +26,7 @@ import enUi from "./en/ui.json";
 import enSquads from "./en/squads.json";
 import enBilling from "./en/billing.json";
 import enPulls from "./en/pulls.json";
+import enFactory from "./en/factory.json";
 
 const resources: LocaleResources = {
   docs: enDocs,
@@ -55,6 +56,7 @@ const resources: LocaleResources = {
   squads: enSquads,
   billing: enBilling,
   pulls: enPulls,
+  factory: enFactory,
 };
 
 export default resources;

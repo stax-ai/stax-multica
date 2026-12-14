@@ -51,6 +51,8 @@ function stubBrowserAPIs(reducedMotion = false) {
     },
   );
 
+  // Typed through `never`: getContext's overloads include WebGPU's context
+  // once @webgpu/types is in the program, and the mock is a 2D one.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
     setTransform: vi.fn(),
     clearRect: vi.fn(),
@@ -64,7 +66,7 @@ function stubBrowserAPIs(reducedMotion = false) {
     fillStyle: "",
     globalAlpha: 1,
     lineWidth: 1,
-  } as unknown as CanvasRenderingContext2D);
+  } as unknown as never);
 }
 
 function triggerAllIntersections() {

@@ -74,6 +74,9 @@ const (
 	// frontend entry point. Deployment-wide, on by default; FF_PR_HUB=off
 	// turns it off.
 	PRHub = "pr_hub"
+	// FactoryFloor gates the read-only factory floor page and GET /api/factory.
+	// Deployment-wide, on by default; FF_FACTORY_FLOOR=off turns it off.
+	FactoryFloor = "factory_floor"
 )
 
 var frontendPublicFlags = []string{
@@ -102,6 +105,10 @@ func PRHubEnabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, PRHub, true)
 }
 
+func FactoryFloorEnabled(ctx context.Context, flags *featureflag.Service) bool {
+	return flags.IsEnabled(ctx, FactoryFloor, true)
+}
+
 func LocalSearchIndexEnabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, LocalSearchIndex, true)
 }
@@ -122,6 +129,7 @@ func EvaluateFrontendPublicFlags(ctx context.Context, flags *featureflag.Service
 	out[DashboardHistory365d] = DashboardHistory365dEnabled(ctx, flags)
 	out[AgentPoolsV1] = AgentPoolsV1Enabled(ctx, flags)
 	out[PRHub] = PRHubEnabled(ctx, flags)
+	out[FactoryFloor] = FactoryFloorEnabled(ctx, flags)
 	out[agentBuilderCompat] = true
 	out[agentSkillTogglesCompat] = true
 	out[resourceLabelsCompat] = true

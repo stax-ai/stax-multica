@@ -39,6 +39,7 @@ const SquadsPage = lazy(() => import("@multica/views/squads/components").then((m
 const SquadDetailPageView = lazy(() => import("@multica/views/squads/components").then((m) => ({ default: m.SquadDetailPage })));
 const AllViewsPage = lazy(() => import("@multica/views/issue-views").then((m) => ({ default: m.AllViewsPage })));
 const PullsPage = lazy(() => import("@multica/views/pulls").then((m) => ({ default: m.PullsPage })));
+const FactoryPage = lazy(() => import("@multica/views/factory").then((m) => ({ default: m.FactoryPage })));
 const InboxPage = lazy(() => import("@multica/views/inbox").then((m) => ({ default: m.InboxPage })));
 const ChatPage = lazy(() => import("@multica/views/chat").then((m) => ({ default: m.ChatPage })));
 const DesktopSettingsRoute = lazy(() => import("./pages/settings-page").then((m) => ({ default: m.DesktopSettingsRoute })));
@@ -160,6 +161,7 @@ export const appRoutes: RouteObject[] = [
           { path: "chat", element: <ChatPage /> },
           { path: "attachments/:id/preview", element: <AttachmentPreviewRoute /> },
           { path: "usage", element: <DashboardPage /> },
+          { path: "factory", element: <FactoryPage /> },
           { path: "settings", element: <DesktopSettingsRoute /> },
         ],
       },
