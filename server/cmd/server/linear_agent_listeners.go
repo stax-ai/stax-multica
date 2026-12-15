@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/featureflags"
@@ -27,6 +29,32 @@ func registerLinearAgentListeners(bus *events.Bus, h *handler.Handler, flags *fe
 		WorkspaceAllowed: h.LinearAgent.WorkspaceAllowed,
 	}
 	subscribeLinearAgentRelay(bus, relay)
+	go checkLinearAgentInstall(h.LinearAgent, flags)
+}
+
+// checkLinearAgentInstall gets the app's token once at startup and logs the
+// outcome, so a bad client id, secret or scope shows up in the logs right
+// away instead of as a silent session in Linear.
+func checkLinearAgentInstall(c *linearagent.Client, flags *featureflag.Service) {
+	ctx := context.Background()
+	if !featureflags.LinearAgentsEnabled(ctx, flags) {
+		return
+	}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 10 * time.Second)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		var appUserID string
+		appUserID, err = c.CheckInstall(cctx)
+		cancel()
+		if err == nil {
+			slog.Info("linear agent: app token ok", "app_user_id", appUserID)
+			return
+		}
+	}
+	slog.Warn("linear agent: app token check failed", "error", err)
 }
 
 // subscribeLinearAgentRelay wires the relay to run and comment events. Each

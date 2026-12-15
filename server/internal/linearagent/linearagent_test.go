@@ -181,6 +181,10 @@ func (f *fakeLinear) handler(t *testing.T) http.Handler {
 			_ = json.Unmarshal(raw, &req)
 			f.requests = append(f.requests, req)
 			q, _ := req["query"].(string)
+			if strings.Contains(q, "viewer") {
+				fmt.Fprint(w, `{"data":{"viewer":{"id":"app-user"}}}`)
+				return
+			}
 			if strings.Contains(q, "issue(id:") {
 				fmt.Fprint(w, `{"data":{"issue":{"id":"i1","identifier":"ENG-7","title":"T","url":"https://linear.app/x/issue/ENG-7","assignee":{"id":"u-alex","name":"Alex"},"delegate":{"id":"app"},"state":{"name":"Todo","type":"unstarted"},"team":{"key":"ENG"},"labels":{"nodes":[{"name":"Bug"}]}}}}`)
 				return
@@ -245,5 +249,32 @@ func TestNilClientIsDisabled(t *testing.T) {
 	}
 	if (Config{ClientID: "a", ClientSecret: "b"}).Configured() {
 		t.Fatal("config without a webhook secret is not configured")
+	}
+}
+
+func TestCheckInstallFetchesTokenAndReadsAppUser(t *testing.T) {
+	f := &fakeLinear{}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	c := NewClient(Config{ClientID: "cid", ClientSecret: "csecret", WebhookSecret: "w"}, srv.URL, nil)
+	id, err := c.CheckInstall(context.Background())
+	if err != nil || id != "app-user" {
+		t.Fatalf("CheckInstall = %q, %v", id, err)
+	}
+	if f.tokens != 1 {
+		t.Fatalf("tokens = %d, want 1", f.tokens)
+	}
+}
+
+func TestTokenErrorKeepsOnlyTheOAuthCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":"invalid_scope","error_description":"scope app:assignable for client cid is not allowed"}`)
+	}))
+	defer srv.Close()
+	c := NewClient(Config{ClientID: "cid", ClientSecret: "csecret", WebhookSecret: "w"}, srv.URL, nil)
+	_, err := c.CheckInstall(context.Background())
+	if err == nil || err.Error() != "linear token request: status 400: invalid_scope" {
+		t.Fatalf("err = %v", err)
 	}
 }
