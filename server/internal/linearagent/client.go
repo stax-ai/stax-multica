@@ -159,7 +159,15 @@ func (c *Client) accessToken(ctx context.Context, force bool) (string, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode != http.StatusOK {
-		// The body can echo request details; keep only the status.
+		// The body can echo request details; keep only the status and the
+		// OAuth error code (such as invalid_scope or unauthorized_client).
+		var oauthErr struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &oauthErr)
+		if code := oauthErrorCode(oauthErr.Error); code != "" {
+			return "", fmt.Errorf("linear token request: status %d: %s", resp.StatusCode, code)
+		}
 		return "", fmt.Errorf("linear token request: status %d", resp.StatusCode)
 	}
 	var tok struct {
@@ -175,6 +183,44 @@ func (c *Client) accessToken(ctx context.Context, force bool) (string, error) {
 	c.token = tok.AccessToken
 	c.expiresAt = c.now().Add(time.Duration(tok.ExpiresIn) * time.Second)
 	return c.token, nil
+}
+
+// oauthErrorCode keeps an OAuth error code only when it looks like one
+// (lowercase letters and underscores), so nothing else from the body is
+// logged.
+func oauthErrorCode(s string) string {
+	if s == "" || len(s) > 64 {
+		return ""
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && r != '_' {
+			return ""
+		}
+	}
+	return s
+}
+
+// CheckInstall fetches a fresh app token and reads the app's own user. It
+// returns that user's id, which is also the token being usable end to end.
+// Fetching a client credentials token is what creates the app's credentials
+// in the workspace, so calling this at startup keeps the first webhook from
+// waiting on it.
+func (c *Client) CheckInstall(ctx context.Context) (string, error) {
+	if c == nil {
+		return "", errors.New("linear agent app is not configured")
+	}
+	if _, err := c.accessToken(ctx, true); err != nil {
+		return "", err
+	}
+	var out struct {
+		Viewer struct {
+			ID string `json:"id"`
+		} `json:"viewer"`
+	}
+	if err := c.graphql(ctx, `query { viewer { id } }`, nil, &out); err != nil {
+		return "", err
+	}
+	return out.Viewer.ID, nil
 }
 
 // graphql runs one query, fetching a new token once after a 401.
