@@ -515,3 +515,33 @@ func TestLinearAgentRelayMirrorsAgentComments(t *testing.T) {
 func tsAgo(d time.Duration) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: time.Now().Add(-d), Valid: true}
 }
+
+// failingPoster fails every post.
+type failingPoster struct{ calls int }
+
+func (p *failingPoster) CreateActivity(context.Context, string, string, string, bool) error {
+	p.calls++
+	return fmt.Errorf("linear unavailable")
+}
+
+// A run's answer that can't be posted is retried, then left unclaimed so a
+// later settle event can still deliver it.
+func TestLinearAgentRelayReleasesClaimWhenPostFails(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, _ := startLinearSession(t, fake, "sess-relay-postfail")
+	if _, err := testPool.Exec(ctx, `UPDATE autopilot_run SET status = 'skipped', failure_reason = 'runtime offline' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	poster := &failingPoster{}
+	relay := &linearagent.Relay{Queries: testHandler.Queries, Poster: poster, Retry: linearagent.Retry{Attempts: 2, Backoff: time.Millisecond}}
+	relay.OnRunDone(ctx, runID, linearagent.RunSkipped)
+	if poster.calls != 2 {
+		t.Fatalf("expected 2 attempts, got %d", poster.calls)
+	}
+	newTestRelay().OnRunDone(ctx, runID, linearagent.RunSkipped)
+	if errs := fake.bodies("error"); len(errs) != 1 {
+		t.Fatalf("the released answer must post on the next event, got %q", errs)
+	}
+}

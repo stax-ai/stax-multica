@@ -107,7 +107,7 @@ func (h *Handler) processLinearAgentEvent(ctx context.Context, ev linearagent.Se
 		}
 	}
 	answer := func(kind, text string) {
-		_ = linearagent.PostWithRetry(ctx, h.LinearAgent, sessionID, kind, text)
+		_ = linearagent.PostWithRetry(ctx, h.LinearAgent, linearagent.DefaultRetry, sessionID, kind, text)
 	}
 
 	if ev.IsStop() {

@@ -56,6 +56,8 @@ type Relay struct {
 	Now     func() time.Time
 	// AppURL is the Multica web app's base URL, for links back to issues.
 	AppURL string
+	// Retry overrides DefaultRetry for final answers (zero uses the default).
+	Retry Retry
 }
 
 func (r *Relay) active(ctx context.Context) bool {
@@ -82,12 +84,15 @@ const (
 	RunSkipped   = "skipped"
 )
 
-// postAttempts and postBackoff bound the retries of a final answer: a run's
-// outcome is posted once, so a transient Linear error must not lose it.
-var (
-	postAttempts = 4
-	postBackoff  = time.Second
-)
+// Retry bounds the retries of a final answer: a run's outcome is posted
+// once, so a transient Linear error must not lose it.
+type Retry struct {
+	Attempts int
+	Backoff  time.Duration // tripled after each attempt
+}
+
+// DefaultRetry tries four times over about 13 seconds.
+var DefaultRetry = Retry{Attempts: 4, Backoff: time.Second}
 
 // OnRunDone posts a settled autopilot run's outcome to the Linear session
 // whose webhook delivery started it. It covers every way a run ends: a
@@ -121,7 +126,16 @@ func (r *Relay) OnRunDone(ctx context.Context, runID, status string) {
 		return
 	}
 	kind, body := r.runOutcome(ctx, run, status)
-	r.postFinal(ctx, sd.LinearSessionID, kind, body)
+	retry := r.Retry
+	if retry.Attempts <= 0 {
+		retry = DefaultRetry
+	}
+	if err := PostWithRetry(ctx, r.Poster, retry, sd.LinearSessionID, kind, body); err != nil {
+		// Leave the answer unclaimed so a later settle event can still post it.
+		if rerr := r.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID); rerr != nil {
+			slog.Warn("linear agent relay: release claim failed", "run_id", runID, "error", rerr)
+		}
+	}
 }
 
 // runOutcome builds the activity that answers a session for a settled run.
@@ -193,26 +207,21 @@ func (r *Relay) issueRef(ctx context.Context, issueID pgtype.UUID) string {
 	return key + ": " + issue.Title
 }
 
-// postFinal posts a session's final answer, retrying transient failures.
-func (r *Relay) postFinal(ctx context.Context, sessionID, kind, body string) {
-	PostWithRetry(ctx, r.Poster, sessionID, kind, body)
-}
-
 // PostWithRetry posts a non-ephemeral activity, retrying with backoff. It is
 // for answers that are posted exactly once and would otherwise be lost.
-func PostWithRetry(ctx context.Context, p Poster, sessionID, kind, body string) error {
+func PostWithRetry(ctx context.Context, p Poster, retry Retry, sessionID, kind, body string) error {
 	var err error
-	wait := postBackoff
-	for attempt := 1; attempt <= postAttempts; attempt++ {
+	wait := retry.Backoff
+	for attempt := 1; attempt <= retry.Attempts; attempt++ {
 		if err = p.CreateActivity(ctx, sessionID, kind, body, false); err == nil {
 			return nil
 		}
-		if attempt == postAttempts {
+		if attempt == retry.Attempts {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			attempt = postAttempts
+			attempt = retry.Attempts
 		case <-time.After(wait):
 			wait *= 3
 		}
