@@ -96,11 +96,19 @@ func TestRebalanceActionTeamBusyMoves(t *testing.T) {
 	assertAction(t, deferred, false, "")
 }
 
-func TestRebalanceActionIssueMachineBusyMovesOnTeamRuntime(t *testing.T) {
-	assertAction(t, busyFor(PlacementIssueMachine, 60*time.Second), true, "busy")
-	personal := busyFor(PlacementIssueMachine, time.Hour)
-	personal.RuntimePoolRole = "personal"
-	assertAction(t, personal, false, "")
+// Stax: an issue's task never leaves its machine for busyness, and waits
+// poolStickyOfflineGrace for it to come back.
+func TestRebalanceActionIssueMachineIsPinned(t *testing.T) {
+	assertAction(t, busyFor(PlacementIssueMachine, time.Hour), false, "")
+	assertAction(t, offlineFor(PlacementIssueMachine, 29*time.Minute), false, "")
+	assertAction(t, offlineFor(PlacementIssueMachine, 30*time.Minute), true, "offline")
+
+	home := offlineFor(PlacementHomeRuntime, 29*time.Minute)
+	home.IssueID = placementUUID(7)
+	assertAction(t, home, false, "")
+	home = offlineFor(PlacementHomeRuntime, 30*time.Minute)
+	home.IssueID = placementUUID(7)
+	assertAction(t, home, true, "home_offline")
 }
 
 func TestRebalanceActionHomeNeverMovesForBusy(t *testing.T) {
@@ -261,10 +269,15 @@ func TestRebalanceHomeOfflineGrace(t *testing.T) {
 		t.Fatalf("moved %d tasks off a home runtime offline for 5 minutes, want 0", got)
 	}
 	if got := p.taskPlacement(t, taskID); got.runtimeID != home {
-		t.Fatalf("home task moved to %s before the 10-minute grace", got.runtimeID)
+		t.Fatalf("home task moved to %s before the grace", got.runtimeID)
 	}
 
-	p.fx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '11 minutes' WHERE id = $1`, home)
+	// Stax: an issue's home-runtime task waits poolStickyOfflineGrace (30m).
+	p.fx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '20 minutes' WHERE id = $1`, home)
+	if got := p.rebalance(t); got != 0 {
+		t.Fatalf("moved %d tasks off an issue's home runtime offline for 20 minutes, want 0", got)
+	}
+	p.fx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '31 minutes' WHERE id = $1`, home)
 	if got := p.rebalance(t); got != 1 {
 		t.Fatalf("moved %d tasks, want 1", got)
 	}
@@ -655,9 +668,8 @@ func TestRebalanceBusyMoveWhenAgentAtMachineCap(t *testing.T) {
 	}
 }
 
-// An issue-machine placement on a team runtime moves for busyness like a team
-// placement.
-func TestRebalanceBusyMovesIssueMachinePlacement(t *testing.T) {
+// Stax: an issue-machine placement stays on its full machine.
+func TestRebalanceBusyKeepsIssueMachinePlacement(t *testing.T) {
 	p := newPlacementFixture(t)
 	full := p.poolRuntime(t, "full issue machine", "fullissue", testutil.Cols{"daemon_max_concurrent_tasks": 1})
 	idle := p.poolRuntime(t, "idle server", "idle")
@@ -666,10 +678,12 @@ func TestRebalanceBusyMovesIssueMachinePlacement(t *testing.T) {
 	p.fx.Task(t, other, testutil.Cols{"runtime_id": full, "status": "running"})
 	taskID := p.pooledTask(t, agentID, full, "", placementJSON(PlacementIssueMachine, time.Now().Add(-2*time.Minute), ""))
 
-	if got := p.rebalance(t); got != 1 {
-		t.Fatalf("moved %d tasks, want 1", got)
+	if got := p.rebalance(t); got != 0 {
+		t.Fatalf("moved %d tasks, want 0 (idle server %s had room)", got, idle)
 	}
-	assertMoved(t, p.taskPlacement(t, taskID), idle, full, rebalanceReasonBusy)
+	if got := p.taskPlacement(t, taskID).runtimeID; got != full {
+		t.Fatalf("task on %s, want it kept on the issue machine %s", got, full)
+	}
 }
 
 // soloMachineToolChange is a one-machine pool with a claude and a codex

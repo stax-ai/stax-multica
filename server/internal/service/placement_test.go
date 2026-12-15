@@ -73,17 +73,32 @@ func TestChoosePlacementFreshSessionSkipsHome(t *testing.T) {
 	}
 }
 
-func TestChoosePlacementIssueMachineOnlyWithFreeCapacity(t *testing.T) {
-	issue := teamCand(1, "issue-d", 4, 0, 4)
-	other := teamCand(2, "other-d", 3, 0, 20)
-	d := mustPlace(t, PlacementInput{Candidates: []PoolCandidate{issue, other}, IssueDaemonID: "issue-d"})
-	if d.RuntimeID != other.RuntimeID || d.Rule != PlacementTeam {
-		t.Fatalf("full issue machine: got %+v, want team fallback", d)
+// Stax: an issue stays on its machine, busy, full for the agent or offline.
+func TestChoosePlacementIssueMachinePinned(t *testing.T) {
+	issue := teamCand(1, "issue-d", 4, 3, 4)
+	other := teamCand(2, "other-d", 0, 0, 20)
+	in := PlacementInput{Candidates: []PoolCandidate{other, issue}, IssueDaemonID: "issue-d", AgentCapacity: 1}
+	in.Candidates[1].AgentMachineActive = 1
+	if d := mustPlace(t, in); d.RuntimeID != issue.RuntimeID || d.Rule != PlacementIssueMachine {
+		t.Fatalf("full issue machine: got %+v, want issue machine", d)
 	}
-	issue.MachineActive = 3
-	d = mustPlace(t, PlacementInput{Candidates: []PoolCandidate{issue, other}, IssueDaemonID: "issue-d"})
-	if d.RuntimeID != issue.RuntimeID || d.Rule != PlacementIssueMachine {
-		t.Fatalf("free issue machine: got %+v, want issue machine", d)
+	in.Candidates[1].Online = false
+	if d := mustPlace(t, in); d.RuntimeID != issue.RuntimeID || d.Rule != PlacementIssueMachine {
+		t.Fatalf("offline issue machine: got %+v, want issue machine", d)
+	}
+	in.ExcludeDaemonIDs = []string{"issue-d"}
+	if d := mustPlace(t, in); d.RuntimeID != other.RuntimeID || d.Rule != PlacementTeam {
+		t.Fatalf("excluded issue machine: got %+v, want team", d)
+	}
+}
+
+func TestChoosePlacementIssueMachinePrefersOnlineRuntime(t *testing.T) {
+	off := teamCand(1, "issue-d", 0, 0, 4)
+	off.Online = false
+	on := teamCand(2, "issue-d", 0, 0, 4)
+	d := mustPlace(t, PlacementInput{Candidates: []PoolCandidate{off, on}, IssueDaemonID: "issue-d"})
+	if d.RuntimeID != on.RuntimeID || d.Rule != PlacementIssueMachine {
+		t.Fatalf("got %+v, want the online runtime on the issue machine", d)
 	}
 }
 

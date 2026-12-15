@@ -20,6 +20,11 @@ const (
 	// poolHomeOfflineGrace is how long a task placed on its home runtime waits
 	// for that machine to come back before it is re-placed with a fresh session.
 	poolHomeOfflineGrace = 10 * time.Minute
+	// poolStickyOfflineGrace is how long an issue's task waits for its pinned
+	// machine (issue machine, or home runtime of an issue run) to come back:
+	// long enough for a reboot or daemon update, after which it moves with a
+	// fresh session rather than waiting on a dead machine forever.
+	poolStickyOfflineGrace = 30 * time.Minute
 	// poolOfflineGrace rides out heartbeat flaps for every other placement.
 	poolOfflineGrace = 60 * time.Second
 	// poolBusyWait is how long a team placement waits on a full machine before
@@ -51,7 +56,9 @@ var errPoolRebalanceNoTx = errors.New("pool rebalance needs a transaction starte
 // decides on. QueuedSince is Placement.PlacedAt.
 type RebalanceCandidate struct {
 	TaskID, AgentID, RuntimeID pgtype.UUID
-	DaemonID                   string
+	// IssueID is set for an issue's task, which is pinned to its machine.
+	IssueID  pgtype.UUID
+	DaemonID string
 	// Status is queued or deferred; a deferred task moves (keeping its
 	// status) for ineligibility or an offline runtime, never for busyness.
 	Status          string
@@ -71,10 +78,12 @@ type RebalanceCandidate struct {
 // rebalanceAction decides whether a pending pooled task should move. Rules, in
 // order: an ineligible runtime moves at once; an offline runtime moves after
 // its grace (10 minutes for a home-runtime placement, 60 seconds otherwise);
-// a queued team placement (or an issue-machine placement on a team runtime)
-// that waited 60 seconds on a machine that is full for its agent moves when
-// another team machine is not. Home-runtime and personal placements never
-// move for busyness. A parked task's runtime is offline, so the offline rule
+// a queued team placement that waited 60 seconds on a machine that is full for
+// its agent moves when another team machine is not. Home-runtime,
+// issue-machine and personal placements never move for busyness, and an
+// issue's home-runtime or issue-machine placement waits
+// poolStickyOfflineGrace before an offline move (Stax: an issue stays on its
+// machine). A parked task's runtime is offline, so the offline rule
 // also unparks it once something is online. Offline and busy moves exclude
 // the current machine. An ineligible move does not: placement only offers
 // eligible runtimes, so the current one is already out, and another runtime
@@ -86,6 +95,16 @@ func rebalanceAction(c RebalanceCandidate, now time.Time) (move bool, reason str
 	}
 	if !c.RuntimeOnline {
 		offline := now.Sub(c.RuntimeLastSeen)
+		if c.Placement.Rule == PlacementIssueMachine || (c.Placement.Rule == PlacementHomeRuntime && c.IssueID.Valid) {
+			if offline >= poolStickyOfflineGrace {
+				reason := rebalanceReasonOffline
+				if c.Placement.Rule == PlacementHomeRuntime {
+					reason = rebalanceReasonHomeOffline
+				}
+				return true, reason, true
+			}
+			return false, "", false
+		}
 		if c.Placement.Rule == PlacementHomeRuntime {
 			if offline >= poolHomeOfflineGrace {
 				return true, rebalanceReasonHomeOffline, true
@@ -97,9 +116,7 @@ func rebalanceAction(c RebalanceCandidate, now time.Time) (move bool, reason str
 		}
 		return false, "", false
 	}
-	busyRule := c.Placement.Rule == PlacementTeam ||
-		(c.Placement.Rule == PlacementIssueMachine && c.RuntimePoolRole == "team")
-	if busyRule && c.Status != "deferred" &&
+	if c.Placement.Rule == PlacementTeam && c.Status != "deferred" &&
 		now.Sub(c.QueuedSince) >= poolBusyWait &&
 		c.FullForAgent &&
 		c.FreeTeamCapacityElsewhere {
@@ -334,6 +351,7 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 			TaskID:                    r.TaskID,
 			AgentID:                   r.AgentID,
 			RuntimeID:                 r.RuntimeID,
+			IssueID:                   r.IssueID,
 			DaemonID:                  r.DaemonID,
 			Status:                    r.Status,
 			RuntimePoolRole:           r.RuntimePoolRole,

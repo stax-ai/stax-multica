@@ -231,8 +231,9 @@ func TestPlacePooledTaskProjectLocalDirectoryRestricts(t *testing.T) {
 	}
 }
 
-// The agent is at its per-machine cap on A, the issue's machine and the less
-// loaded one by ratio; a claim there would refuse the run, so it goes to B.
+// The agent is at its per-machine cap on A, the less loaded one by ratio; a
+// claim there would refuse the run, so a run with no issue goes to B. Stax: the
+// issue last ran on A, so the issue's run stays on A and queues there.
 func TestPlacePooledTaskSkipsMachineWhereAgentIsAtCap(t *testing.T) {
 	ctx := context.Background()
 	p := newPlacementFixture(t)
@@ -251,12 +252,19 @@ func TestPlacePooledTaskSkipsMachineWhereAgentIsAtCap(t *testing.T) {
 	p.fx.Task(t, agentID, testutil.Cols{"runtime_id": a, "status": "running"})
 	p.fx.Task(t, other, testutil.Cols{"runtime_id": b, "status": "running"})
 
-	d, err := p.svc.placePooledTask(ctx, p.q, p.agentRow(t, agentID), PlacementScope{IssueID: util.MustParseUUID(issueID)})
+	d, err := p.svc.placePooledTask(ctx, p.q, p.agentRow(t, agentID), PlacementScope{})
 	if err != nil {
 		t.Fatalf("placePooledTask: %v", err)
 	}
 	if util.UUIDToString(d.RuntimeID) != b || d.Rule != PlacementTeam {
 		t.Fatalf("placed on %s/%s, want machine b %s (team): the agent is at its cap on a %s", util.UUIDToString(d.RuntimeID), d.Rule, b, a)
+	}
+	d, err = p.svc.placePooledTask(ctx, p.q, p.agentRow(t, agentID), PlacementScope{IssueID: util.MustParseUUID(issueID)})
+	if err != nil {
+		t.Fatalf("placePooledTask: %v", err)
+	}
+	if util.UUIDToString(d.RuntimeID) != a || d.Rule != PlacementIssueMachine {
+		t.Fatalf("issue run placed on %s/%s, want the issue's machine a %s", util.UUIDToString(d.RuntimeID), d.Rule, a)
 	}
 }
 
@@ -297,19 +305,11 @@ func TestChoosePlacementCapsMatchClaim(t *testing.T) {
 	if d := place(PlacementInput{Candidates: []PoolCandidate{agentCapped, fullHigh}, AgentCapacity: 1}); d.RuntimeID != agentCapped.RuntimeID {
 		t.Fatalf("all full: chose %s, want the least loaded", util.UUIDToString(d.RuntimeID))
 	}
-	// The issue machine counts queued work: active+queued at capacity skips it.
-	issue := PoolCandidate{RuntimeID: rt(3), DaemonID: "issue", PoolRole: "team", Online: true, MachineActive: 1, MachineQueued: 1, MachineCapacity: 2}
-	if d := place(PlacementInput{Candidates: []PoolCandidate{issue, lowLoad}, IssueDaemonID: "issue", AgentCapacity: 5}); d.Rule == PlacementIssueMachine {
-		t.Fatal("issue machine with active+queued at capacity was chosen by the issue rule")
-	}
-	issue.MachineQueued = 0
+	// Stax: the issue machine is kept even at capacity or with the agent at
+	// its cap there; the run queues on it.
+	issue := PoolCandidate{RuntimeID: rt(3), DaemonID: "issue", PoolRole: "team", Online: true, MachineActive: 1, MachineQueued: 1, MachineCapacity: 2, AgentMachineActive: 5}
 	if d := place(PlacementInput{Candidates: []PoolCandidate{issue, lowLoad}, IssueDaemonID: "issue", AgentCapacity: 5}); d.Rule != PlacementIssueMachine {
-		t.Fatalf("issue machine with a free slot: rule %s, want issue_machine", d.Rule)
-	}
-	// ... and not when the agent is at its cap there.
-	issue.AgentMachineActive = 5
-	if d := place(PlacementInput{Candidates: []PoolCandidate{issue, lowLoad}, IssueDaemonID: "issue", AgentCapacity: 5}); d.Rule == PlacementIssueMachine {
-		t.Fatal("issue machine chosen while the agent is at its cap there")
+		t.Fatalf("full issue machine: rule %s, want issue_machine", d.Rule)
 	}
 	// RequireFreeSlot (a busy move) skips machines full for the agent.
 	if _, err := choosePlacement(PlacementInput{Candidates: []PoolCandidate{agentCapped}, AgentCapacity: 1, RequireFreeSlot: true}); err != ErrNoPoolMachine {
@@ -317,9 +317,9 @@ func TestChoosePlacementCapsMatchClaim(t *testing.T) {
 	}
 }
 
-// A retry whose parent failed for another reason while its runtime is offline
-// now leaves that machine (fresh session) instead of pinning to the dead home.
-func TestPlaceRetryLeavesOfflineParentRuntime(t *testing.T) {
+// Stax: an issue's retry stays on its offline machine (the rebalancer moves it
+// after poolStickyOfflineGrace) instead of leaving at once.
+func TestPlaceRetryKeepsIssueOnOfflineParentRuntime(t *testing.T) {
 	ctx := context.Background()
 	p := newPlacementFixture(t)
 	dead := p.poolRuntime(t, "dead home", "deadhome", offlineSince(5*time.Minute))
@@ -338,8 +338,8 @@ func TestPlaceRetryLeavesOfflineParentRuntime(t *testing.T) {
 	if err != nil || d == nil {
 		t.Fatalf("placeRetryTask: %v, %v", d, err)
 	}
-	if util.UUIDToString(runtimeID) != alive || d.Rule == PlacementHomeRuntime {
-		t.Fatalf("retry placed on %s/%s, want %s away from the offline home %s", util.UUIDToString(runtimeID), d.Rule, alive, dead)
+	if util.UUIDToString(runtimeID) != dead || d.Rule != PlacementHomeRuntime {
+		t.Fatalf("retry placed on %s/%s, want it kept on the offline home %s (not %s)", util.UUIDToString(runtimeID), d.Rule, dead, alive)
 	}
 
 	// With the parent's runtime online, the home runtime still wins.

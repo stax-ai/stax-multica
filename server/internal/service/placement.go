@@ -195,6 +195,11 @@ func loadLess(a, b PoolCandidate) bool {
 // choosePlacement picks the runtime for a pooled task. Order: home runtime,
 // issue machine, originator's personal machine, least-loaded team machine,
 // then parking on the most recently seen usable machine.
+//
+// Stax: an issue is pinned to the machine that last ran it. Its worktrees,
+// databases and running apps live there, so every later run of the issue,
+// whatever the agent, queues on that machine even when it is busy or briefly
+// offline; the rebalancer moves it only after poolStickyOfflineGrace offline.
 func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 	excluded := make(map[string]bool, len(in.ExcludeDaemonIDs))
 	for _, d := range in.ExcludeDaemonIDs {
@@ -244,14 +249,17 @@ func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 			}
 		}
 	}
-	// 2. Issue machine, only with a free slot: its active plus queued tasks
-	// below capacity, and not full for this agent.
+	// 2. Issue machine, busy or offline (Stax pin, see above); an online
+	// runtime there first. Excluded only when a move leaves the machine.
 	if in.IssueDaemonID != "" {
-		for _, c := range cands {
-			if c.DaemonID == in.IssueDaemonID && c.Online &&
-				c.MachineActive+c.MachineQueued < c.MachineCapacity && !c.fullForAgent(in.AgentCapacity) {
-				return PlacementDecision{RuntimeID: c.RuntimeID, Rule: PlacementIssueMachine}, nil
+		var pinned *PoolCandidate
+		for i := range cands {
+			if c := &cands[i]; c.DaemonID == in.IssueDaemonID && (pinned == nil || c.Online && !pinned.Online) {
+				pinned = c
 			}
+		}
+		if pinned != nil {
+			return PlacementDecision{RuntimeID: pinned.RuntimeID, Rule: PlacementIssueMachine}, nil
 		}
 	}
 	// 3. The originator's own machine, even when busy.
@@ -440,8 +448,10 @@ func (s *TaskService) placeRetryTask(ctx context.Context, q *db.Queries, parent 
 		// Leave the parent's machine when the parent failed because it went
 		// offline, or (lacking that signal) when it is offline right now: the
 		// home-runtime rule would otherwise pin the retry to a dead machine.
+		// An issue's retry stays (Stax pin): the rebalancer moves it if the
+		// machine is still offline after poolStickyOfflineGrace.
 		offline := failureReason == string(taskfailure.ReasonRuntimeOffline) || (err == nil && rt.Status != "online")
-		if err == nil && offline && rt.DaemonID.Valid {
+		if err == nil && offline && rt.DaemonID.Valid && !parent.IssueID.Valid {
 			moved := scope
 			moved.FreshSession = true
 			moved.ExcludeDaemonIDs = []string{rt.DaemonID.String}
