@@ -325,6 +325,15 @@ func (r *Relay) OnTaskCancelled(ctx context.Context, taskID string) {
 	if err != nil {
 		return
 	}
+	// A rerun or handoff can take over the run between the check above and
+	// the claim, and OnRunResumed would then find nothing to reopen. Look
+	// once more and give the claim back if the run has moved on.
+	if latest, err := r.Queries.GetAutopilotRunByIssue(ctx, task.IssueID); err != nil || latest.ID != run.ID || latest.TaskID != current.TaskID {
+		if rerr := r.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID); rerr != nil {
+			slog.Warn("linear agent relay: release claim failed", "linear_session_id", sd.LinearSessionID, "error", rerr)
+		}
+		return
+	}
 	title := "The Multica run"
 	if ap, err := r.Queries.GetAutopilot(ctx, run.AutopilotID); err == nil && ap.Title != "" {
 		title = ap.Title
@@ -334,6 +343,42 @@ func (r *Relay) OnTaskCancelled(ctx context.Context, taskID string) {
 		body += "\n\nMultica issue: " + ref
 	}
 	r.postClaimed(ctx, run.WebhookDeliveryID, sd.LinearSessionID, ActivityResponse, body)
+}
+
+// OnRunResumed reopens a session that was told its run was cancelled, once
+// the run follows new work again: a rerun of the cancelled dispatch, or a
+// workflow handoff to the next assignee. The claim on the answer is
+// released so the run's real outcome is posted when it settles.
+func (r *Relay) OnRunResumed(ctx context.Context, runID string) {
+	if !r.active(ctx) {
+		return
+	}
+	id, err := util.ParseUUID(runID)
+	if err != nil {
+		return
+	}
+	run, err := r.Queries.GetAutopilotRun(ctx, id)
+	if err != nil || !run.WebhookDeliveryID.Valid {
+		return
+	}
+	// If OnTaskCancelled holds the claim but hasn't posted yet, RespondedAt
+	// is already set here, so this reopens it; if it claims after this
+	// check, it sees the moved dispatch and gives the claim back.
+	sd, err := r.Queries.GetLinearAgentSessionDelivery(ctx, run.WebhookDeliveryID)
+	if err != nil || !sd.RespondedAt.Valid {
+		return // never answered: the outcome will answer it
+	}
+	if err := r.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID); err != nil {
+		slog.Warn("linear agent relay: reopen session failed", "run_id", runID, "error", err)
+		return
+	}
+	body := "Picked up again in Multica."
+	if ref := r.issueRef(ctx, run.IssueID); ref != "" {
+		body += "\n\nMultica issue: " + ref
+	}
+	if err := r.Poster.CreateActivity(ctx, sd.LinearSessionID, ActivityThought, body, false); err != nil {
+		slog.Warn("linear agent relay: post resumed thought failed", "run_id", runID, "error", err)
+	}
 }
 
 // issueRef names a Multica issue as "KEY-12: title", linked when the app

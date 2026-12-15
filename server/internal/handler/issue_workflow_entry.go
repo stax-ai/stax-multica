@@ -339,14 +339,15 @@ func (h *Handler) actorDisplayName(ctx context.Context, wsUUID pgtype.UUID, acto
 // when the caller asked for it. A handoff back to the same handler keeps its
 // run, and the agent making the handoff keeps its own: that run is the one
 // making this write.
-func (h *Handler) stopPreviousAssigneeRuns(ctx context.Context, prev, issue db.Issue, actorType, actorID string) {
+func (h *Handler) stopPreviousAssigneeRuns(ctx context.Context, prev, issue db.Issue, actorType, actorID string) []pgtype.UUID {
 	if issue.AssigneeType == prev.AssigneeType && issue.AssigneeID == prev.AssigneeID {
-		return
+		return nil
 	}
 	tasks := h.assigneeActiveRuns(ctx, prev)
 	if len(tasks) == 0 {
-		return
+		return nil
 	}
+	var stopped []pgtype.UUID
 	actor := service.TaskCancellationActor{Type: actorType}
 	if id, err := parseUUIDString(actorID); err == nil {
 		actor.ID = id
@@ -359,8 +360,11 @@ func (h *Handler) stopPreviousAssigneeRuns(ctx context.Context, prev, issue db.I
 		if _, err := h.TaskService.CancelTaskByUser(ctx, task.ID, actor); err != nil {
 			slog.Warn("workflow: cancel previous run failed",
 				"issue_id", uuidToString(issue.ID), "task_id", uuidToString(task.ID), "error", err)
+			continue
 		}
+		stopped = append(stopped, task.ID)
 	}
+	return stopped
 }
 
 // assigneeActiveRuns lists the unfinished runs of an issue's assignee on it,

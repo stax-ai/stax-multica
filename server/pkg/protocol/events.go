@@ -184,6 +184,9 @@ const (
 	EventAutopilotDeleted  = "autopilot:deleted"
 	EventAutopilotRunStart = "autopilot:run_start"
 	EventAutopilotRunDone  = "autopilot:run_done"
+	// EventAutopilotRunResumed: an open create_issue run whose dispatch was
+	// cancelled follows new work on its issue again (stax fork).
+	EventAutopilotRunResumed = "autopilot:run_resumed"
 
 	// Squad events
 	EventSquadCreated = "squad:created"

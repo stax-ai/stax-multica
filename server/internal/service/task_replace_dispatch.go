@@ -8,8 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // adoptReplacementDispatch keeps an open create_issue autopilot run attached
@@ -42,13 +44,7 @@ func adoptReplacementDispatch(ctx context.Context, q *db.Queries, issueID, repla
 		if err != nil {
 			return err
 		}
-		inChain := map[pgtype.UUID]bool{run.TaskID: true}
-		for i := len(tasks) - 1; i >= 0; i-- {
-			if t := tasks[i]; t.RetryOfTaskID.Valid && inChain[t.RetryOfTaskID] {
-				inChain[t.ID] = true
-			}
-		}
-		if !inChain[replacedID] {
+		if !dispatchChainIDs(run.TaskID, tasks)[replacedID] {
 			return nil
 		}
 	}
@@ -66,4 +62,146 @@ func adoptReplacementDispatch(ctx context.Context, q *db.Queries, issueID, repla
 		"task_id", util.UUIDToString(replacementID),
 	)
 	return nil
+}
+
+// dispatchChainIDs returns the IDs in a run's dispatch chain: its dispatch
+// task plus the auto-retries descending from it. tasks are the issue's
+// tasks, newest first.
+func dispatchChainIDs(root pgtype.UUID, tasks []db.AgentTaskQueue) map[pgtype.UUID]bool {
+	inChain := map[pgtype.UUID]bool{root: true}
+	for i := len(tasks) - 1; i >= 0; i-- {
+		if t := tasks[i]; t.RetryOfTaskID.Valid && inChain[t.RetryOfTaskID] {
+			inChain[t.ID] = true
+		}
+	}
+	return inChain
+}
+
+// adoptAfterCancelledDispatch points an open create_issue autopilot run at
+// new work for its issue when the run's dispatch was cancelled first and the
+// new task was enqueued afterwards (stax fork): a rerun of the cancelled
+// task, or a workflow handoff that stopped the previous assignee's run
+// before starting the next one. Without it the run stays on the cancelled
+// task and the new task's outcome never settles it.
+//
+// It adopts only when cancelledID is cancelled, is in the open run's chain,
+// and no attempt in that chain is still unfinished. It returns the run that
+// adopted the replacement, or an invalid UUID.
+func adoptAfterCancelledDispatch(ctx context.Context, q *db.Queries, issueID, cancelledID, replacementID pgtype.UUID) (pgtype.UUID, error) {
+	none := pgtype.UUID{}
+	if !issueID.Valid || !cancelledID.Valid || !replacementID.Valid || cancelledID == replacementID {
+		return none, nil
+	}
+	cancelled, err := q.GetAgentTask(ctx, cancelledID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	if cancelled.Status != "cancelled" || cancelled.IssueID != issueID {
+		return none, nil
+	}
+	run, err := q.GetAutopilotRunByIssue(ctx, issueID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	if !run.TaskID.Valid || run.TaskID == replacementID {
+		return none, nil
+	}
+	tasks, err := q.ListTasksByIssue(ctx, issueID) // newest first
+	if err != nil {
+		return none, err
+	}
+	chain := dispatchChainIDs(run.TaskID, tasks)
+	if !chain[cancelledID] {
+		return none, nil
+	}
+	for _, t := range tasks {
+		if chain[t.ID] && !isTerminalTaskStatus(t.Status) {
+			return none, nil
+		}
+	}
+	n, err := q.ReplaceAutopilotRunDispatchTask(ctx, db.ReplaceAutopilotRunDispatchTaskParams{
+		ID:                run.ID,
+		CurrentTaskID:     run.TaskID,
+		ReplacementTaskID: replacementID,
+	})
+	if err != nil || n == 0 {
+		return none, err
+	}
+	slog.Info("autopilot run follows new task after its dispatch was cancelled",
+		"run_id", util.UUIDToString(run.ID),
+		"cancelled_task_id", util.UUIDToString(cancelledID),
+		"task_id", util.UUIDToString(replacementID),
+	)
+	return run.ID, nil
+}
+
+// adoptAfterCancel runs adoptAfterCancelledDispatch for each cancelled task
+// until one adopts, then announces the change: the run's earlier answer
+// (that it was cancelled) no longer stands.
+func (s *TaskService) adoptAfterCancel(ctx context.Context, issue db.Issue, cancelledIDs []pgtype.UUID, replacementID pgtype.UUID) {
+	for _, id := range cancelledIDs {
+		runID, err := adoptAfterCancelledDispatch(ctx, s.Queries, issue.ID, id, replacementID)
+		if err != nil {
+			slog.Warn("move autopilot run to new task failed",
+				"issue_id", util.UUIDToString(issue.ID),
+				"task_id", util.UUIDToString(replacementID),
+				"error", err,
+			)
+			return
+		}
+		if !runID.Valid {
+			continue
+		}
+		if s.Bus != nil {
+			s.Bus.Publish(events.Event{
+				Type:        protocol.EventAutopilotRunResumed,
+				WorkspaceID: util.UUIDToString(issue.WorkspaceID),
+				ActorType:   "system",
+				Payload: map[string]any{
+					"run_id":   util.UUIDToString(runID),
+					"issue_id": util.UUIDToString(issue.ID),
+					"task_id":  util.UUIDToString(replacementID),
+				},
+			})
+		}
+		return
+	}
+}
+
+// AdoptHandoffDispatch lets an open create_issue autopilot run follow a
+// workflow handoff (stax fork): stopPreviousAssigneeRuns cancels the
+// previous assignee's runs and the new assignee's run is enqueued
+// separately. cancelledIDs are the stopped tasks; the replacement is the new
+// assignee's newest unfinished task on the issue.
+func (s *TaskService) AdoptHandoffDispatch(ctx context.Context, issue db.Issue, cancelledIDs []pgtype.UUID) {
+	if len(cancelledIDs) == 0 || !issue.AssigneeID.Valid {
+		return
+	}
+	tasks, err := s.Queries.ListTasksByIssue(ctx, issue.ID) // newest first
+	if err != nil {
+		slog.Warn("handoff: list issue tasks failed", "issue_id", util.UUIDToString(issue.ID), "error", err)
+		return
+	}
+	for _, t := range tasks {
+		if isTerminalTaskStatus(t.Status) {
+			continue
+		}
+		mine := false
+		switch issue.AssigneeType.String {
+		case "agent":
+			mine = t.AgentID == issue.AssigneeID
+		case "squad":
+			mine = t.SquadID == issue.AssigneeID
+		}
+		if mine {
+			s.adoptAfterCancel(ctx, issue, cancelledIDs, t.ID)
+			return
+		}
+	}
 }
