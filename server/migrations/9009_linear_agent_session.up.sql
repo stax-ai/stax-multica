@@ -11,10 +11,12 @@ CREATE TABLE IF NOT EXISTS linear_agent_session (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- One row per autopilot run a session started. responded_at is set once the
--- run's outcome was posted to Linear, so a replayed task event posts nothing.
-CREATE TABLE IF NOT EXISTS linear_agent_session_run (
-    autopilot_run_id UUID PRIMARY KEY,
+-- One row per webhook delivery a session created, written before the
+-- delivery's run is admitted so the delivery worker can never start a run the
+-- session doesn't know about. responded_at is set once the run's outcome (or
+-- a Stop) was posted to Linear, so each delivery gets exactly one answer.
+CREATE TABLE IF NOT EXISTS linear_agent_session_delivery (
+    webhook_delivery_id UUID PRIMARY KEY,
     linear_session_id TEXT NOT NULL,
     workspace_id UUID NOT NULL,
     responded_at TIMESTAMPTZ,

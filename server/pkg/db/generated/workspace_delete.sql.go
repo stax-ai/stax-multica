@@ -699,9 +699,9 @@ func (q *Queries) DeleteWorkspaceLeafData(ctx context.Context, workspaceID pgtyp
 }
 
 const deleteWorkspaceLinearAgentRows = `-- name: DeleteWorkspaceLinearAgentRows :exec
-WITH deleted_linear_agent_session_runs AS (
-    DELETE FROM linear_agent_session_run
-    WHERE linear_agent_session_run.workspace_id = $1
+WITH deleted_linear_agent_session_deliveries AS (
+    DELETE FROM linear_agent_session_delivery
+    WHERE linear_agent_session_delivery.workspace_id = $1
 )
 DELETE FROM linear_agent_session WHERE linear_agent_session.workspace_id = $1
 `

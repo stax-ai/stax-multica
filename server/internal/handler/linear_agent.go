@@ -73,12 +73,30 @@ func (h *Handler) HandleLinearAgentWebhook(w http.ResponseWriter, r *http.Reques
 	}()
 }
 
-// linearAgentRoute is one trigger that took a session event.
+// linearAgentRoute is one trigger whose filters took a session event.
 type linearAgentRoute struct {
-	workspace db.Workspace
-	autopilot db.Autopilot
-	run       *db.AutopilotRun
+	workspace  db.Workspace
+	autopilot  db.Autopilot
+	deliveryID pgtype.UUID
+	// run is the admitted run; nil when admission failed (admitErr says why).
+	run      *db.AutopilotRun
+	admitErr error
+	// duplicate marks a redelivered Linear event whose run already exists.
+	duplicate bool
 }
+
+// Issue lookups are retried briefly: without the issue, a session can't be
+// routed by its assignee.
+var (
+	linearIssueLookupAttempts = 3
+	linearIssueLookupBackoff  = 500 * time.Millisecond
+	// linearStopRecheckDelay is how long Stop waits before checking again for
+	// a task a dispatch in flight enqueued after the run was stopped.
+	linearStopRecheckDelay = 3 * time.Second
+	// linearStopRunWait bounds how long Stop waits for a worker that holds a
+	// session's delivery to admit its run.
+	linearStopRunWait = 10 * time.Second
+)
 
 func (h *Handler) processLinearAgentEvent(ctx context.Context, ev linearagent.SessionEvent, body []byte) {
 	sessionID := ev.AgentSession.ID
@@ -88,9 +106,12 @@ func (h *Handler) processLinearAgentEvent(ctx context.Context, ev linearagent.Se
 			log.Warn("linear agent: post activity failed", "kind", kind, "error", err)
 		}
 	}
+	answer := func(kind, text string) {
+		_ = linearagent.PostWithRetry(ctx, h.LinearAgent, sessionID, kind, text)
+	}
 
 	if ev.IsStop() {
-		h.stopLinearAgentSession(ctx, sessionID, post)
+		h.stopLinearAgentSession(ctx, sessionID, answer)
 		return
 	}
 
@@ -100,27 +121,30 @@ func (h *Handler) processLinearAgentEvent(ctx context.Context, ev linearagent.Se
 
 	var issue *linearagent.Issue
 	if id := ev.IssueID(); id != "" {
-		is, err := h.LinearAgent.GetIssue(ctx, id)
+		is, err := h.loadLinearIssue(ctx, id)
 		if err != nil {
+			// Routing without the issue would read it as unassigned and send
+			// someone's issue to triage. Fail closed instead.
 			log.Warn("linear agent: load issue failed", "error", err)
-		} else {
-			issue = &is
+			answer(linearagent.ActivityError, "Multica couldn't read this Linear issue, so it can't tell whose it is. Nothing was started. Try again in a minute.")
+			return
 		}
+		issue = &is
 	}
 	enriched, err := linearagent.Enrich(body, issue, ev.CreatorID())
 	if err != nil {
-		post(linearagent.ActivityError, "Multica could not read this request.", false)
+		answer(linearagent.ActivityError, "Multica could not read this request.")
 		return
 	}
 
 	routes, err := h.routeLinearAgentEvent(ctx, ev, enriched)
 	if err != nil {
 		log.Error("linear agent: route failed", "error", err)
-		post(linearagent.ActivityError, "Multica hit an error while starting this request. Try again in a minute.", false)
+		answer(linearagent.ActivityError, "Multica hit an error while starting this request. Nothing was started. Try again in a minute.")
 		return
 	}
 	if len(routes) == 0 {
-		post(linearagent.ActivityResponse, noLinearAgentRouteMessage(issue), false)
+		answer(linearagent.ActivityResponse, noLinearAgentRouteMessage(issue))
 		return
 	}
 
@@ -128,24 +152,41 @@ func (h *Handler) processLinearAgentEvent(ctx context.Context, ev linearagent.Se
 	if issue != nil && issue.Identifier != "" {
 		identifier = issue.Identifier
 	}
-	var started []string
-	for i, rt := range routes {
-		if i == 0 {
-			if _, err := h.Queries.UpsertLinearAgentSession(ctx, db.UpsertLinearAgentSessionParams{
-				LinearSessionID:       sessionID,
-				WorkspaceID:           rt.workspace.ID,
-				LinearIssueID:         ev.IssueID(),
-				LinearIssueIdentifier: identifier,
-			}); err != nil {
-				log.Warn("linear agent: save session failed", "error", err)
+	if _, err := h.Queries.UpsertLinearAgentSession(ctx, db.UpsertLinearAgentSessionParams{
+		LinearSessionID:       sessionID,
+		WorkspaceID:           routes[0].workspace.ID,
+		LinearIssueID:         ev.IssueID(),
+		LinearIssueIdentifier: identifier,
+	}); err != nil {
+		log.Warn("linear agent: save session failed", "error", err)
+	}
+
+	var started, queued []string
+	for _, rt := range routes {
+		name := fmt.Sprintf("%s in %s", rt.autopilot.Title, rt.workspace.Name)
+		switch {
+		case rt.duplicate:
+			continue
+		case rt.run == nil && !rt.deliveryID.Valid:
+			// Nothing was recorded, so nothing will start.
+			answer(linearagent.ActivityError, fmt.Sprintf("Multica could not start %s. Try again in a minute.", name))
+			continue
+		case rt.run == nil:
+			var quotaErr *service.AutopilotQuotaExceededError
+			if errors.As(rt.admitErr, &quotaErr) {
+				if _, err := h.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, rt.deliveryID); err == nil {
+					answer(linearagent.ActivityError, fmt.Sprintf("%s did not start: the workspace has used its autopilot run quota.", name))
+				}
+				continue
 			}
-		}
-		if err := h.Queries.CreateLinearAgentSessionRun(ctx, db.CreateLinearAgentSessionRunParams{
-			AutopilotRunID:  rt.run.ID,
-			LinearSessionID: sessionID,
-			WorkspaceID:     rt.workspace.ID,
-		}); err != nil {
-			log.Warn("linear agent: save session run failed", "error", err)
+			// The delivery stays queued and the delivery worker admits it on
+			// its next pass; its outcome is posted like any other run's.
+			queued = append(queued, name)
+		case rt.run.Status == "skipped":
+			// The skipped run's own outcome answers the session.
+			continue
+		default:
+			started = append(started, name)
 		}
 		if h.cfg.AppURL != "" {
 			link := fmt.Sprintf("%s/%s/autopilots/%s", h.cfg.AppURL, rt.workspace.Slug, uuidToString(rt.autopilot.ID))
@@ -153,26 +194,45 @@ func (h *Handler) processLinearAgentEvent(ctx context.Context, ev linearagent.Se
 				log.Warn("linear agent: add external url failed", "error", err)
 			}
 		}
-		if rt.run.Status == "skipped" {
-			reason := "it was skipped"
-			if rt.run.FailureReason.Valid && rt.run.FailureReason.String != "" {
-				reason = rt.run.FailureReason.String
-			}
-			if _, err := h.Queries.ClaimLinearAgentSessionRunResponse(ctx, rt.run.ID); err == nil {
-				post(linearagent.ActivityError, fmt.Sprintf("%s in %s did not start: %s", rt.autopilot.Title, rt.workspace.Name, reason), false)
-			}
-			continue
-		}
-		started = append(started, fmt.Sprintf("%s in %s", rt.autopilot.Title, rt.workspace.Name))
 	}
+	var parts []string
 	if len(started) > 0 {
-		post(linearagent.ActivityThought, "Started "+strings.Join(started, " and ")+". I'll post the result here.", false)
+		parts = append(parts, "Started "+strings.Join(started, " and ")+".")
+	}
+	if len(queued) > 0 {
+		parts = append(parts, "Queued "+strings.Join(queued, " and ")+"; it will start shortly.")
+	}
+	if len(parts) > 0 {
+		post(linearagent.ActivityThought, strings.Join(parts, " ")+" I'll post the result here.", false)
 	}
 }
 
+// loadLinearIssue reads the session's issue, retrying transient failures.
+func (h *Handler) loadLinearIssue(ctx context.Context, id string) (linearagent.Issue, error) {
+	var err error
+	wait := linearIssueLookupBackoff
+	for attempt := 1; attempt <= linearIssueLookupAttempts; attempt++ {
+		var is linearagent.Issue
+		if is, err = h.LinearAgent.GetIssue(ctx, id); err == nil {
+			return is, nil
+		}
+		if attempt == linearIssueLookupAttempts {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return linearagent.Issue{}, ctx.Err()
+		case <-time.After(wait):
+			wait *= 3
+		}
+	}
+	return linearagent.Issue{}, err
+}
+
 // routeLinearAgentEvent admits the event to every linear-agent trigger whose
-// event filters match. Triggers without filters are skipped: a catch-all would
-// take every session from every workspace.
+// event filters match, in the workspaces allowed to take Linear sessions. A
+// trigger must condition every filter on the payload: a filter without
+// conditions would take every session from every workspace.
 func (h *Handler) routeLinearAgentEvent(ctx context.Context, ev linearagent.SessionEvent, enriched []byte) ([]linearAgentRoute, error) {
 	envelope, err := normalizeWebhookPayload(enriched, linearAgentHeaders())
 	if err != nil {
@@ -188,8 +248,8 @@ func (h *Handler) routeLinearAgentEvent(ctx context.Context, ev linearagent.Sess
 	}
 	var routes []linearAgentRoute
 	for _, trig := range triggers {
-		if !hasWebhookEventFilters(trig.EventFilters) {
-			slog.Warn("linear agent: trigger has no event filters, skipping", "trigger_id", uuidToString(trig.ID))
+		if !linearAgentFiltersConditioned(trig.EventFilters) {
+			slog.Warn("linear agent: trigger has a filter without conditions, skipping", "trigger_id", uuidToString(trig.ID))
 			continue
 		}
 		if decision := evaluateWebhookTriggerScope(trig.EventFilters, envelope); !decision.Allowed {
@@ -203,30 +263,37 @@ func (h *Handler) routeLinearAgentEvent(ctx context.Context, ev linearagent.Sess
 		if err != nil {
 			continue
 		}
-		run, err := h.admitLinearAgentDelivery(ctx, trig, autopilot, enriched, envelopeBytes, envelope.Event, ev.DedupeKey())
-		if err != nil {
-			slog.Warn("linear agent: admit failed", "trigger_id", uuidToString(trig.ID), "error", err)
+		if !h.LinearAgent.WorkspaceAllowed(workspace.Slug) {
+			slog.Warn("linear agent: workspace not allowed to take sessions, skipping", "trigger_id", uuidToString(trig.ID))
 			continue
 		}
-		if run == nil {
-			continue
+		rt := linearAgentRoute{workspace: workspace, autopilot: autopilot}
+		rt.deliveryID, rt.run, rt.duplicate, rt.admitErr = h.admitLinearAgentDelivery(ctx, trig, autopilot, ev.AgentSession.ID, enriched, envelopeBytes, envelope.Event, ev.DedupeKey())
+		if rt.admitErr != nil {
+			slog.Warn("linear agent: admit failed", "trigger_id", uuidToString(trig.ID), "error", rt.admitErr)
 		}
-		routes = append(routes, linearAgentRoute{workspace: workspace, autopilot: autopilot, run: run})
+		routes = append(routes, rt)
 	}
 	return routes, nil
 }
 
-// admitLinearAgentDelivery records a webhook delivery for one trigger and
-// admits its run, the same way the public autopilot webhook does. The stored
-// raw body is the enriched payload, so the delivery worker re-derives the same
-// envelope. A duplicate delivery (Linear retry) returns its existing run.
+// admitLinearAgentDelivery records a webhook delivery for one trigger, links
+// it to the Linear session, and admits its run the way the public autopilot
+// webhook does. The link is written before admission, so the delivery worker
+// can never start a run the session doesn't know about. The stored raw body is
+// the enriched payload, so the worker re-derives the same envelope.
+//
+// It returns the delivery (invalid when none was recorded), the admitted run
+// (nil when admission failed or is still pending), and whether this was a
+// redelivery of an event already recorded.
 func (h *Handler) admitLinearAgentDelivery(
 	ctx context.Context,
 	trig db.ListLinearAgentWebhookTriggersRow,
 	autopilot db.Autopilot,
+	sessionID string,
 	enriched, envelopeBytes []byte,
 	event, dedupeKey string,
-) (*db.AutopilotRun, error) {
+) (pgtype.UUID, *db.AutopilotRun, bool, error) {
 	headers, _ := json.Marshal(map[string]any{"x-event-type": event, "user-agent": "Linear-Agent-Ingress"})
 	delivery, dup, err := h.persistInboundDeliveryCtx(ctx, persistDeliveryInput{
 		WorkspaceID:     autopilot.WorkspaceID,
@@ -242,17 +309,30 @@ func (h *Handler) admitLinearAgentDelivery(
 		SelectedHeaders: headers,
 	})
 	if err != nil {
-		return nil, err
+		return pgtype.UUID{}, nil, false, err
+	}
+	if err := h.Queries.CreateLinearAgentSessionDelivery(ctx, db.CreateLinearAgentSessionDeliveryParams{
+		WebhookDeliveryID: delivery.ID,
+		LinearSessionID:   sessionID,
+		WorkspaceID:       autopilot.WorkspaceID,
+	}); err != nil {
+		if !dup {
+			// Without the link the run's outcome could never reach the
+			// session, so don't start it.
+			h.finaliseDeliveryTerminalCtx(ctx, delivery.ID, deliveryStatusFailed, http.StatusOK,
+				map[string]any{"status": "failed"}, "link linear session: "+err.Error())
+		}
+		return pgtype.UUID{}, nil, dup, fmt.Errorf("link linear session: %w", err)
 	}
 	if dup {
 		run, err := h.Queries.GetAutopilotRunByWebhookDelivery(ctx, delivery.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
+			return delivery.ID, nil, true, nil
 		}
 		if err != nil {
-			return nil, err
+			return delivery.ID, nil, true, err
 		}
-		return &run, nil
+		return delivery.ID, &run, true, nil
 	}
 	run, err := h.AutopilotService.AdmitAutopilotWebhookDelivery(ctx, autopilot, trig.ID, envelopeBytes, delivery.ID)
 	if err != nil {
@@ -260,12 +340,12 @@ func (h *Handler) admitLinearAgentDelivery(
 		if errors.As(err, &quotaErr) {
 			h.finaliseDeliveryTerminalCtx(ctx, delivery.ID, deliveryStatusIgnored, http.StatusOK,
 				map[string]any{"status": "ignored", "reason_code": "quota_exceeded"}, quotaErr.Error(), "quota_exceeded")
-			return nil, err
+			return delivery.ID, nil, false, err
 		}
 		if h.WebhookDeliveryWorker != nil {
 			h.WebhookDeliveryWorker.Notify()
 		}
-		return nil, err
+		return delivery.ID, nil, false, err
 	}
 	bodyJSON, _ := json.Marshal(map[string]any{"status": "accepted", "run_id": uuidToString(run.ID)})
 	if _, err := h.Queries.AcknowledgeWebhookDelivery(ctx, db.AcknowledgeWebhookDeliveryParams{
@@ -278,36 +358,107 @@ func (h *Handler) admitLinearAgentDelivery(
 	if h.WebhookDeliveryWorker != nil {
 		h.WebhookDeliveryWorker.Notify()
 	}
-	return run, nil
+	return delivery.ID, run, false, nil
 }
 
-// stopLinearAgentSession cancels the session's unfinished runs when someone
-// presses Stop in Linear.
-func (h *Handler) stopLinearAgentSession(ctx context.Context, sessionID string, post func(kind, text string, ephemeral bool)) {
-	runs, err := h.Queries.ListLinearAgentSessionRunsForSession(ctx, sessionID)
+// stopLinearAgentSession stops the session's unfinished runs when someone
+// presses Stop in Linear, and answers once. Each stopped delivery's response
+// is claimed before its run is stopped, so the run's own outcome (cancelled
+// or failed) posts nothing more.
+func (h *Handler) stopLinearAgentSession(ctx context.Context, sessionID string, answer func(kind, text string)) {
+	deliveries, err := h.Queries.ListLinearAgentSessionDeliveries(ctx, sessionID)
 	if err != nil {
-		post(linearagent.ActivityError, "Multica could not look up this session to stop it.", false)
+		answer(linearagent.ActivityError, "Multica could not look up this session to stop it.")
 		return
 	}
-	stopped := 0
-	for _, sr := range runs {
-		run, err := h.Queries.GetAutopilotRun(ctx, sr.AutopilotRunID)
-		if err != nil || !run.TaskID.Valid {
+	const reason = "stopped from Linear"
+	stopped, failed := 0, 0
+	var recheck []pgtype.UUID
+	for _, d := range deliveries {
+		if d.RespondedAt.Valid {
 			continue
 		}
-		task, err := h.Queries.GetAgentTask(ctx, run.TaskID)
-		if err != nil || isTerminalTaskStatus(task.Status) {
+		run, err := h.Queries.GetAutopilotRunByWebhookDelivery(ctx, d.WebhookDeliveryID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Not admitted yet. Stop the queued delivery, unless a worker
+			// holds it, in which case wait for the run it admits.
+			if _, cerr := h.Queries.CancelQueuedLinearAgentDelivery(ctx, d.WebhookDeliveryID); cerr == nil {
+				if _, err := h.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, d.WebhookDeliveryID); err == nil {
+					stopped++
+				}
+				continue
+			}
+			run, err = h.waitForLinearAgentRun(ctx, d.WebhookDeliveryID)
+		}
+		if err != nil {
+			slog.Warn("linear agent: stop: load run failed", "linear_session_id", sessionID, "error", err)
+			failed++
 			continue
 		}
-		if _, err := h.TaskService.CancelTask(ctx, task.ID); err == nil {
-			stopped++
+		switch run.Status {
+		case "completed", "failed", "skipped":
+			continue // its outcome answers the session
 		}
+		if _, err := h.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, d.WebhookDeliveryID); err != nil {
+			continue // answered meanwhile
+		}
+		ok, err := h.AutopilotService.StopAutopilotRun(ctx, run.ID, reason)
+		if err != nil || !ok {
+			// Let the run's own outcome answer the session.
+			if rerr := h.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, d.WebhookDeliveryID); rerr != nil {
+				slog.Warn("linear agent: stop: release claim failed", "linear_session_id", sessionID, "error", rerr)
+			}
+			if err != nil {
+				slog.Warn("linear agent: stop run failed", "linear_session_id", sessionID, "run_id", uuidToString(run.ID), "error", err)
+				failed++
+			}
+			continue
+		}
+		stopped++
+		recheck = append(recheck, run.ID)
 	}
-	if stopped == 0 {
-		post(linearagent.ActivityResponse, "Nothing was running for this session.", false)
+	switch {
+	case failed > 0 && stopped > 0:
+		answer(linearagent.ActivityError, "Multica stopped part of this session but could not stop everything. Check the runs in Multica.")
+	case failed > 0:
+		answer(linearagent.ActivityError, "Multica could not stop this session's run. Check it in Multica.")
+	case stopped > 0:
+		answer(linearagent.ActivityResponse, "Stopped.")
+	default:
+		answer(linearagent.ActivityResponse, "Nothing was running for this session.")
+	}
+	if len(recheck) == 0 {
 		return
 	}
-	post(linearagent.ActivityResponse, "Stopped.", false)
+	// A dispatch that was in flight can enqueue its task after the run was
+	// stopped; cancel any that appeared.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(linearStopRecheckDelay):
+	}
+	for _, id := range recheck {
+		if _, err := h.AutopilotService.StopAutopilotRun(ctx, id, reason); err != nil {
+			slog.Warn("linear agent: stop recheck failed", "run_id", uuidToString(id), "error", err)
+		}
+	}
+}
+
+// waitForLinearAgentRun waits briefly for a worker holding a delivery to
+// admit its run.
+func (h *Handler) waitForLinearAgentRun(ctx context.Context, deliveryID pgtype.UUID) (db.AutopilotRun, error) {
+	deadline := time.Now().Add(linearStopRunWait)
+	for {
+		run, err := h.Queries.GetAutopilotRunByWebhookDelivery(ctx, deliveryID)
+		if err == nil || !errors.Is(err, pgx.ErrNoRows) || time.Now().After(deadline) {
+			return run, err
+		}
+		select {
+		case <-ctx.Done():
+			return db.AutopilotRun{}, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func noLinearAgentRouteMessage(issue *linearagent.Issue) string {
@@ -323,10 +474,17 @@ func linearAgentHeaders() http.Header {
 	return hdr
 }
 
-func hasWebhookEventFilters(raw []byte) bool {
+// linearAgentFiltersConditioned reports whether a trigger has at least one
+// event filter and every filter tests the payload.
+func linearAgentFiltersConditioned(raw []byte) bool {
 	var filters []WebhookEventFilter
-	if err := json.Unmarshal(raw, &filters); err != nil {
+	if err := json.Unmarshal(raw, &filters); err != nil || len(filters) == 0 {
 		return false
 	}
-	return len(filters) > 0
+	for _, f := range filters {
+		if len(f.Conditions) == 0 {
+			return false
+		}
+	}
+	return true
 }

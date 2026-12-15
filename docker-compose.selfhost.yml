@@ -148,6 +148,12 @@ services:
       # its newlines survive into the container.
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      # Linear agent app: all three secrets turn it on; LINEAR_AGENT_WORKSPACES
+      # optionally limits which workspace slugs may take Linear sessions.
+      LINEAR_AGENT_CLIENT_ID: ${LINEAR_AGENT_CLIENT_ID:-}
+      LINEAR_AGENT_CLIENT_SECRET: ${LINEAR_AGENT_CLIENT_SECRET:-}
+      LINEAR_AGENT_WEBHOOK_SECRET: ${LINEAR_AGENT_WEBHOOK_SECRET:-}
+      LINEAR_AGENT_WORKSPACES: ${LINEAR_AGENT_WORKSPACES:-}
       # Public URL the API is reachable at from the open internet, no
       # trailing slash. Used to mint absolute webhook URLs for autopilot
       # webhook triggers. Leave unset behind a same-origin reverse proxy

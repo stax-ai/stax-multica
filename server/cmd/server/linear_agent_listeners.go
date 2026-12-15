@@ -22,31 +22,31 @@ func registerLinearAgentListeners(bus *events.Bus, h *handler.Handler, flags *fe
 		Queries: h.Queries,
 		Poster:  h.LinearAgent,
 		Enabled: func(ctx context.Context) bool { return featureflags.LinearAgentsEnabled(ctx, flags) },
+		AppURL:  appURLFromEnv(),
 	}
 	subscribeLinearAgentRelay(bus, relay)
 }
 
-// subscribeLinearAgentRelay wires the relay to task and comment events. Each
+// subscribeLinearAgentRelay wires the relay to run and comment events. Each
 // handler runs in its own goroutine: a Linear API call must never hold up the
 // synchronous bus.
 func subscribeLinearAgentRelay(bus *events.Bus, relay *linearagent.Relay) {
 	ctx := context.Background()
-	onTask := func(outcome string) events.Handler {
-		return func(e events.Event) {
-			payload, ok := e.Payload.(map[string]any)
-			if !ok {
-				return
-			}
-			taskID, _ := payload["task_id"].(string)
-			if taskID == "" {
-				return
-			}
-			go relay.OnTaskFinished(ctx, taskID, outcome)
+	// autopilot:run_done fires once a run settles, however it ends: its task
+	// finished (a run_only task fails terminally, never retried), its
+	// create_issue task settled it, or it was skipped or failed at dispatch.
+	bus.Subscribe(protocol.EventAutopilotRunDone, func(e events.Event) {
+		payload, ok := e.Payload.(map[string]any)
+		if !ok {
+			return
 		}
-	}
-	bus.Subscribe(protocol.EventTaskCompleted, onTask(linearagent.TaskCompleted))
-	bus.Subscribe(protocol.EventTaskFailed, onTask(linearagent.TaskFailed))
-	bus.Subscribe(protocol.EventTaskCancelled, onTask(linearagent.TaskCancelled))
+		runID, _ := payload["run_id"].(string)
+		status, _ := payload["status"].(string)
+		if runID == "" {
+			return
+		}
+		go relay.OnRunDone(ctx, runID, status)
+	})
 
 	bus.Subscribe(protocol.EventCommentCreated, func(e events.Event) {
 		payload, ok := e.Payload.(map[string]any)

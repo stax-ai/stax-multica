@@ -15,9 +15,10 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
-// sessionCommentWindow is how long after its last event a Linear session
+// sessionCommentWindow is how long after its last activity a Linear session
 // keeps receiving agent comments from Multica issues for the same Linear key.
 const sessionCommentWindow = 14 * 24 * time.Hour
 
@@ -53,6 +54,8 @@ type Relay struct {
 	// Enabled is checked on every event (the feature flag can change at runtime).
 	Enabled func(ctx context.Context) bool
 	Now     func() time.Time
+	// AppURL is the Multica web app's base URL, for links back to issues.
+	AppURL string
 }
 
 func (r *Relay) active(ctx context.Context) bool {
@@ -72,60 +75,150 @@ func (r *Relay) now() time.Time {
 	return time.Now()
 }
 
-// Task outcomes the relay reacts to.
+// Run outcomes the relay reacts to (the status of autopilot:run_done).
 const (
-	TaskCompleted = "completed"
-	TaskFailed    = "failed"
-	TaskCancelled = "cancelled"
+	RunCompleted = "completed"
+	RunFailed    = "failed"
+	RunSkipped   = "skipped"
 )
 
-// OnTaskFinished posts a finished autopilot run's outcome to its session.
-// outcome is TaskCompleted, TaskFailed or TaskCancelled.
-func (r *Relay) OnTaskFinished(ctx context.Context, taskID, outcome string) {
+// postAttempts and postBackoff bound the retries of a final answer: a run's
+// outcome is posted once, so a transient Linear error must not lose it.
+var (
+	postAttempts = 4
+	postBackoff  = time.Second
+)
+
+// OnRunDone posts a settled autopilot run's outcome to the Linear session
+// whose webhook delivery started it. It covers every way a run ends: a
+// run_only task finishing, a create_issue run settling from its issue's task,
+// and runs skipped or failed before any task existed.
+func (r *Relay) OnRunDone(ctx context.Context, runID, status string) {
 	if !r.active(ctx) {
 		return
 	}
-	id, err := util.ParseUUID(taskID)
+	id, err := util.ParseUUID(runID)
 	if err != nil {
 		return
 	}
-	task, err := r.Queries.GetAgentTask(ctx, id)
-	if err != nil || !task.AutopilotRunID.Valid {
+	run, err := r.Queries.GetAutopilotRun(ctx, id)
+	if err != nil || !run.WebhookDeliveryID.Valid {
 		return
 	}
-	// A failed attempt that will be retried is not the run's outcome.
-	if outcome == TaskFailed && task.Attempt < task.MaxAttempts {
-		return
+	if status == "" {
+		status = run.Status
 	}
-	sr, err := r.Queries.ClaimLinearAgentSessionRunResponse(ctx, task.AutopilotRunID)
-	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("linear agent relay: claim run response failed", "task_id", taskID, "error", err)
-		}
-		return
-	}
-	var kind, body string
-	switch outcome {
-	case TaskCompleted:
-		kind, body = ActivityResponse, TaskOutput(task.Result)
-		if body == "" {
-			body = "Done."
-		}
-	case TaskFailed:
-		kind = ActivityError
-		body = "The Multica run failed."
-		if task.Error.Valid && strings.TrimSpace(task.Error.String) != "" {
-			body += "\n\n" + Truncate(task.Error.String, 1500)
-		}
-	case TaskCancelled:
-		// A Stop from Linear already answered; anything else cancelled it in Multica.
-		kind, body = ActivityResponse, "The Multica run was cancelled."
+	switch status {
+	case RunCompleted, RunFailed, RunSkipped:
 	default:
 		return
 	}
-	if err := r.Poster.CreateActivity(ctx, sr.LinearSessionID, kind, body, false); err != nil {
-		slog.Warn("linear agent relay: post outcome failed", "linear_session_id", sr.LinearSessionID, "error", err)
+	sd, err := r.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("linear agent relay: claim response failed", "run_id", runID, "error", err)
+		}
+		return
 	}
+	kind, body := r.runOutcome(ctx, run, status)
+	r.postFinal(ctx, sd.LinearSessionID, kind, body)
+}
+
+// runOutcome builds the activity that answers a session for a settled run.
+func (r *Relay) runOutcome(ctx context.Context, run db.AutopilotRun, status string) (kind, body string) {
+	title := "The Multica run"
+	if ap, err := r.Queries.GetAutopilot(ctx, run.AutopilotID); err == nil && ap.Title != "" {
+		title = ap.Title
+	}
+	var task *db.AgentTaskQueue
+	if run.TaskID.Valid {
+		if t, err := r.Queries.GetAgentTask(ctx, run.TaskID); err == nil {
+			task = &t
+		}
+	}
+	reason := ""
+	if run.FailureReason.Valid {
+		reason = strings.TrimSpace(run.FailureReason.String)
+	}
+	switch status {
+	case RunCompleted:
+		out := TaskOutput(run.Result)
+		if out == "" && task != nil {
+			out = TaskOutput(task.Result)
+		}
+		if out == "" {
+			out = "Done."
+		}
+		body = redact.Text(out)
+		if ref := r.issueRef(ctx, run.IssueID); ref != "" {
+			body += "\n\nMultica issue: " + ref
+		}
+		return ActivityResponse, body
+	case RunSkipped:
+		body = title + " did not start."
+		if reason != "" {
+			body = title + " did not start: " + redact.Text(Truncate(reason, 1500))
+		}
+		return ActivityError, body
+	default:
+		if task != nil && task.Status == "cancelled" {
+			return ActivityResponse, title + " was cancelled in Multica."
+		}
+		body = title + " failed."
+		if reason != "" {
+			body += "\n\n" + redact.Text(Truncate(reason, 1500))
+		}
+		return ActivityError, body
+	}
+}
+
+// issueRef names a Multica issue as "KEY-12: title", linked when the app
+// URL is known.
+func (r *Relay) issueRef(ctx context.Context, issueID pgtype.UUID) string {
+	if !issueID.Valid {
+		return ""
+	}
+	issue, err := r.Queries.GetIssue(ctx, issueID)
+	if err != nil {
+		return ""
+	}
+	ws, err := r.Queries.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return issue.Title
+	}
+	key := fmt.Sprintf("%s-%d", ws.IssuePrefix, issue.Number)
+	if r.AppURL != "" {
+		return fmt.Sprintf("[%s](%s/%s/issues/%s): %s", key, strings.TrimRight(r.AppURL, "/"), ws.Slug, key, issue.Title)
+	}
+	return key + ": " + issue.Title
+}
+
+// postFinal posts a session's final answer, retrying transient failures.
+func (r *Relay) postFinal(ctx context.Context, sessionID, kind, body string) {
+	PostWithRetry(ctx, r.Poster, sessionID, kind, body)
+}
+
+// PostWithRetry posts a non-ephemeral activity, retrying with backoff. It is
+// for answers that are posted exactly once and would otherwise be lost.
+func PostWithRetry(ctx context.Context, p Poster, sessionID, kind, body string) error {
+	var err error
+	wait := postBackoff
+	for attempt := 1; attempt <= postAttempts; attempt++ {
+		if err = p.CreateActivity(ctx, sessionID, kind, body, false); err == nil {
+			return nil
+		}
+		if attempt == postAttempts {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			attempt = postAttempts
+		case <-time.After(wait):
+			wait *= 3
+		}
+	}
+	slog.Warn("linear agent relay: post answer failed", "linear_session_id", sessionID, "kind", kind, "error", err)
+	return err
 }
 
 // TaskOutput reads the agent's final message from a task result.
@@ -180,10 +273,15 @@ func (r *Relay) OnAgentComment(ctx context.Context, issueID, authorID, content s
 	if ws, err := r.Queries.GetWorkspace(ctx, issue.WorkspaceID); err == nil && ws.Name != "" {
 		who = fmt.Sprintf("%s (%s)", who, ws.Name)
 	}
-	body := fmt.Sprintf("%s commented on %s:\n\n%s", who, key, Truncate(content, maxCommentBody))
+	body := fmt.Sprintf("%s commented on %s:\n\n%s", who, key, Truncate(redact.Text(content), maxCommentBody))
 	for _, s := range sessions {
 		if err := r.Poster.CreateActivity(ctx, s.LinearSessionID, ActivityThought, body, false); err != nil {
 			slog.Warn("linear agent relay: post comment failed", "linear_session_id", s.LinearSessionID, "error", err)
+			continue
+		}
+		// Activity keeps the session in the mirroring window.
+		if err := r.Queries.TouchLinearAgentSession(ctx, s.LinearSessionID); err != nil {
+			slog.Warn("linear agent relay: touch session failed", "linear_session_id", s.LinearSessionID, "error", err)
 		}
 	}
 }

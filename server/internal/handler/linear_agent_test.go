@@ -29,6 +29,7 @@ const linearAgentTestSecret = "linear-webhook-secret"
 // issue whose assignee the test chooses.
 type fakeLinearAPI struct {
 	mu         sync.Mutex
+	failIssue  bool
 	assigneeID string
 	assignee   string
 	activities []map[string]any
@@ -49,6 +50,8 @@ func (f *fakeLinearAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(raw, &req)
 	switch {
+	case strings.Contains(req.Query, "issue(id:") && f.failIssue:
+		w.WriteHeader(http.StatusBadGateway)
 	case strings.Contains(req.Query, "issue(id:"):
 		assignee := "null"
 		if f.assigneeID != "" {
@@ -79,15 +82,19 @@ func (f *fakeLinearAPI) bodies(kind string) []string {
 	return out
 }
 
-func withFakeLinear(t *testing.T, f *fakeLinearAPI) {
+func withFakeLinear(t *testing.T, f *fakeLinearAPI, workspaces ...string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	prev := testHandler.LinearAgent
 	testHandler.LinearAgent = linearagent.NewClient(linearagent.Config{
 		ClientID: "cid", ClientSecret: "csecret", WebhookSecret: linearAgentTestSecret,
+		Workspaces: workspaces,
 	}, srv.URL, srv.Client())
+	prevBackoff, prevRecheck := linearIssueLookupBackoff, linearStopRecheckDelay
+	linearIssueLookupBackoff, linearStopRecheckDelay = time.Millisecond, time.Millisecond
 	t.Cleanup(func() {
 		testHandler.LinearAgent = prev
+		linearIssueLookupBackoff, linearStopRecheckDelay = prevBackoff, prevRecheck
 		srv.Close()
 	})
 }
@@ -103,19 +110,26 @@ func createLinearAgentTrigger(t *testing.T, linearUserID string) (autopilotID, t
 	t.Helper()
 	agentID := createWebhookTestAgent(t, "Linear session agent "+linearUserID)
 	autopilotID = createWebhookTestAutopilot(t, agentID, "active", "run_only")
-	trig := createWebhookTriggerWithFilters(t, autopilotID, []WebhookEventFilter{{
+	return autopilotID, labelLinearAgentTrigger(t, autopilotID, []WebhookEventFilter{{
 		Event:      "AgentSessionEvent",
 		Actions:    []string{"created", "prompted"},
 		Conditions: []WebhookPayloadCondition{{Path: "issue.assigneeId", Op: payloadOpEquals, Value: linearUserID}},
 	}})
+}
+
+// labelLinearAgentTrigger adds a linear-agent webhook trigger with the given
+// filters to an autopilot.
+func labelLinearAgentTrigger(t *testing.T, autopilotID string, filters []WebhookEventFilter) string {
+	t.Helper()
+	trig := createWebhookTriggerWithFilters(t, autopilotID, filters)
 	if _, err := testPool.Exec(context.Background(), `UPDATE autopilot_trigger SET label = $2 WHERE id = $1`, trig.ID, LinearAgentTriggerLabel); err != nil {
 		t.Fatalf("label trigger: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), `DELETE FROM linear_agent_session_run WHERE workspace_id = $1`, testWorkspaceID)
+		testPool.Exec(context.Background(), `DELETE FROM linear_agent_session_delivery WHERE workspace_id = $1`, testWorkspaceID)
 		testPool.Exec(context.Background(), `DELETE FROM linear_agent_session WHERE workspace_id = $1`, testWorkspaceID)
 	})
-	return autopilotID, trig.ID
+	return trig.ID
 }
 
 func TestLinearAgentWebhook_SignatureAndIgnoredEvents(t *testing.T) {
@@ -204,9 +218,12 @@ func TestLinearAgentRoutesSessionByAssignee(t *testing.T) {
 	if err != nil || len(sess) != 1 || sess[0].LinearSessionID != "sess-route-1" || uuidToString(sess[0].WorkspaceID) != testWorkspaceID {
 		t.Fatalf("session row = %+v err=%v", sess, err)
 	}
-	srs, err := testHandler.Queries.ListLinearAgentSessionRunsForSession(ctx, "sess-route-1")
-	if err != nil || len(srs) != 1 || srs[0].AutopilotRunID != runs[0].ID {
-		t.Fatalf("session run rows = %+v err=%v", srs, err)
+	sds, err := testHandler.Queries.ListLinearAgentSessionDeliveries(ctx, "sess-route-1")
+	if err != nil || len(sds) != 1 {
+		t.Fatalf("session delivery rows = %+v err=%v", sds, err)
+	}
+	if run, err := testHandler.Queries.GetAutopilotRunByWebhookDelivery(ctx, sds[0].WebhookDeliveryID); err != nil || run.ID != runs[0].ID {
+		t.Fatalf("the session's delivery must be the run's: run=%v err=%v", run.ID, err)
 	}
 
 	thoughts := fake.bodies("thought")
@@ -251,34 +268,220 @@ func TestLinearAgentNoRouteAnswersInLinear(t *testing.T) {
 	}
 }
 
+// startLinearSession routes one session event to a trigger for lin-alex and
+// returns the admitted run and its autopilot's agent.
+func startLinearSession(t *testing.T, fake *fakeLinearAPI, sessionID string) (runID, agentID string) {
+	t.Helper()
+	ctx := context.Background()
+	_, triggerID := createLinearAgentTrigger(t, "lin-alex")
+	body := linearSessionBody(sessionID, "created")
+	ev, _, _ := linearagent.ParseSessionEvent(body)
+	testHandler.processLinearAgentEvent(ctx, ev, body)
+	if err := testPool.QueryRow(ctx, `
+		SELECT r.id, a.assignee_id FROM autopilot_run r JOIN autopilot a ON a.id = r.autopilot_id
+		WHERE r.trigger_id = $1`, triggerID).Scan(&runID, &agentID); err != nil {
+		t.Fatalf("load run: %v", err)
+	}
+	return runID, agentID
+}
+
+func newTestRelay() *linearagent.Relay {
+	return &linearagent.Relay{Queries: testHandler.Queries, Poster: testHandler.LinearAgent}
+}
+
 func TestLinearAgentRelayPostsRunOutcomeOnce(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
 	withFakeLinear(t, fake)
-	_, triggerID := createLinearAgentTrigger(t, "lin-alex")
+	runID, agentID := startLinearSession(t, fake, "sess-relay-1")
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"status": "completed", "autopilot_run_id": runID, "runtime_id": testRuntimeID,
+		"result": `{"output":"Routed ENG-4242 to the Engineer. Key AKIAIOSFODNN7EXAMPLE"}`,
+	})
+	if _, err := testPool.Exec(ctx, `UPDATE autopilot_run SET status = 'completed', task_id = $2 WHERE id = $1`, runID, taskID); err != nil {
+		t.Fatal(err)
+	}
 
-	body := linearSessionBody("sess-relay-1", "created")
+	relay := newTestRelay()
+	relay.OnRunDone(ctx, runID, linearagent.RunCompleted)
+	relay.OnRunDone(ctx, runID, linearagent.RunCompleted)
+
+	resp := fake.bodies("response")
+	if len(resp) != 1 || !strings.HasPrefix(resp[0], "Routed ENG-4242 to the Engineer.") {
+		t.Fatalf("expected the run's output once, got %q", resp)
+	}
+	if strings.Contains(resp[0], "AKIAIOSFODNN7EXAMPLE") {
+		t.Fatalf("output must be redacted: %q", resp[0])
+	}
+}
+
+// A run_only task that fails is never retried (attempt 1 of the default 2),
+// so its failure settles the run and must reach Linear.
+func TestLinearAgentRelayReportsFailedRun(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, agentID := startLinearSession(t, fake, "sess-relay-fail")
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"status": "failed", "autopilot_run_id": runID, "runtime_id": testRuntimeID,
+		"error": "agent crashed with token ghp_" + strings.Repeat("a", 36),
+	})
+	task, err := testHandler.Queries.GetAgentTask(ctx, parseUUID(taskID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Attempt >= task.MaxAttempts {
+		t.Fatalf("fixture must use default attempts, got %d/%d", task.Attempt, task.MaxAttempts)
+	}
+	testHandler.AutopilotService.SyncRunFromTask(ctx, task)
+	run, err := testHandler.Queries.GetAutopilotRun(ctx, parseUUID(runID))
+	if err != nil || run.Status != "failed" {
+		t.Fatalf("run must fail with its task: %v %v", run.Status, err)
+	}
+
+	newTestRelay().OnRunDone(ctx, runID, linearagent.RunFailed)
+
+	errs := fake.bodies("error")
+	if len(errs) != 1 || !strings.Contains(errs[0], "failed") || !strings.Contains(errs[0], "agent crashed") {
+		t.Fatalf("expected one failure answer, got %q", errs)
+	}
+	if strings.Contains(errs[0], "ghp_aaaa") {
+		t.Fatalf("errors must be redacted: %q", errs[0])
+	}
+}
+
+func TestLinearAgentRelayReportsSkippedRun(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, _ := startLinearSession(t, fake, "sess-relay-skip")
+	if _, err := testPool.Exec(ctx, `UPDATE autopilot_run SET status = 'skipped', failure_reason = 'runtime offline' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	newTestRelay().OnRunDone(ctx, runID, linearagent.RunSkipped)
+	errs := fake.bodies("error")
+	if len(errs) != 1 || !strings.Contains(errs[0], "did not start: runtime offline") {
+		t.Fatalf("expected a skipped answer, got %q", errs)
+	}
+}
+
+func TestLinearAgentIssueLookupFailureStartsNothing(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{failIssue: true}
+	withFakeLinear(t, fake)
+	_, triggerID := createLinearAgentTrigger(t, "lin-alex")
+	triageID := createWebhookTestAutopilot(t, createWebhookTestAgent(t, "Linear triage agent"), "active", "run_only")
+	triageTrigger := labelLinearAgentTrigger(t, triageID, []WebhookEventFilter{{
+		Event:      "AgentSessionEvent",
+		Conditions: []WebhookPayloadCondition{{Path: "issue.assigned", Op: payloadOpEquals, Value: false}},
+	}})
+
+	body := linearSessionBody("sess-lookup-fail", "created")
 	ev, _, _ := linearagent.ParseSessionEvent(body)
 	testHandler.processLinearAgentEvent(ctx, ev, body)
 
-	var runID, agentID string
-	if err := testPool.QueryRow(ctx, `
-		SELECT r.id, a.assignee_id FROM autopilot_run r JOIN autopilot a ON a.id = r.autopilot_id
-		WHERE r.trigger_id = $1`, triggerID).Scan(&runID, &agentID); err != nil {
+	var count int
+	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM autopilot_run WHERE trigger_id IN ($1, $2)`, triggerID, triageTrigger).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	taskID := dbfx.Task(t, agentID, testutil.Cols{
-		"status": "completed", "autopilot_run_id": runID, "runtime_id": testRuntimeID,
-		"result": `{"output":"Routed ENG-4242 to the Engineer."}`,
+	if count != 0 {
+		t.Fatalf("an unreadable issue must not be routed (triage would take it), got %d runs", count)
+	}
+	if errs := fake.bodies("error"); len(errs) != 1 || !strings.Contains(errs[0], "couldn't read this Linear issue") {
+		t.Fatalf("expected a lookup error, got %q", errs)
+	}
+}
+
+func TestLinearAgentSkipsUnconditionedAndDisallowedTriggers(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	catchAllID := createWebhookTestAutopilot(t, createWebhookTestAgent(t, "Linear catch-all agent"), "active", "run_only")
+	catchAll := labelLinearAgentTrigger(t, catchAllID, []WebhookEventFilter{{Event: "AgentSessionEvent"}})
+
+	body := linearSessionBody("sess-catchall", "created")
+	ev, _, _ := linearagent.ParseSessionEvent(body)
+	testHandler.processLinearAgentEvent(ctx, ev, body)
+	var count int
+	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM autopilot_run WHERE trigger_id = $1`, catchAll).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("a filter without conditions must not take sessions, got %d runs", count)
+	}
+
+	// A conditioned trigger in a workspace outside the allowlist is skipped.
+	withFakeLinear(t, fake, "some-other-workspace")
+	_, triggerID := createLinearAgentTrigger(t, "lin-alex")
+	body = linearSessionBody("sess-disallowed", "created")
+	ev, _, _ = linearagent.ParseSessionEvent(body)
+	testHandler.processLinearAgentEvent(ctx, ev, body)
+	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM autopilot_run WHERE trigger_id = $1`, triggerID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("a workspace outside LINEAR_AGENT_WORKSPACES must not take sessions, got %d runs", count)
+	}
+}
+
+// Stop on a run that was admitted but not dispatched yet fails the run (so
+// the delivery worker won't start it) and answers exactly once.
+func TestLinearAgentStopUndispatchedRun(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, _ := startLinearSession(t, fake, "sess-stop-pending")
+
+	testHandler.stopLinearAgentSession(ctx, "sess-stop-pending", func(kind, text string) {
+		_ = testHandler.LinearAgent.CreateActivity(ctx, "sess-stop-pending", kind, text, false)
 	})
+	run, err := testHandler.Queries.GetAutopilotRun(ctx, parseUUID(runID))
+	if err != nil || run.Status != "failed" {
+		t.Fatalf("an undispatched run must be failed on Stop, got %q err=%v", run.Status, err)
+	}
+	// The run's own outcome event must not answer a second time.
+	newTestRelay().OnRunDone(ctx, runID, linearagent.RunFailed)
+	if resp, errs := fake.bodies("response"), fake.bodies("error"); len(resp) != 1 || resp[0] != "Stopped." || len(errs) != 0 {
+		t.Fatalf("expected exactly one Stopped answer, got responses %q errors %q", resp, errs)
+	}
+}
 
-	relay := &linearagent.Relay{Queries: testHandler.Queries, Poster: testHandler.LinearAgent}
-	relay.OnTaskFinished(ctx, taskID, linearagent.TaskCompleted)
-	relay.OnTaskFinished(ctx, taskID, linearagent.TaskCompleted)
+// Stop on a running task cancels it and answers once, even when the relay
+// sees the run settle afterwards.
+func TestLinearAgentStopRunningTask(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, agentID := startLinearSession(t, fake, "sess-stop-running")
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"status": "running", "autopilot_run_id": runID, "runtime_id": testRuntimeID,
+	})
+	if _, err := testPool.Exec(ctx, `UPDATE autopilot_run SET task_id = $2 WHERE id = $1`, runID, taskID); err != nil {
+		t.Fatal(err)
+	}
 
-	resp := fake.bodies("response")
-	if len(resp) != 1 || resp[0] != "Routed ENG-4242 to the Engineer." {
-		t.Fatalf("expected the run's output once, got %q", resp)
+	testHandler.stopLinearAgentSession(ctx, "sess-stop-running", func(kind, text string) {
+		_ = testHandler.LinearAgent.CreateActivity(ctx, "sess-stop-running", kind, text, false)
+	})
+	task, err := testHandler.Queries.GetAgentTask(ctx, parseUUID(taskID))
+	if err != nil || task.Status != "cancelled" {
+		t.Fatalf("the task must be cancelled, got %q err=%v", task.Status, err)
+	}
+	newTestRelay().OnRunDone(ctx, runID, linearagent.RunFailed)
+	if resp, errs := fake.bodies("response"), fake.bodies("error"); len(resp) != 1 || resp[0] != "Stopped." || len(errs) != 0 {
+		t.Fatalf("expected exactly one Stopped answer, got responses %q errors %q", resp, errs)
+	}
+}
+
+func TestLinearAgentStopWithNothingRunning(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{}
+	withFakeLinear(t, fake)
+	testHandler.stopLinearAgentSession(ctx, "sess-stop-none", func(kind, text string) {
+		_ = testHandler.LinearAgent.CreateActivity(ctx, "sess-stop-none", kind, text, false)
+	})
+	if resp := fake.bodies("response"); len(resp) != 1 || resp[0] != "Nothing was running for this session." {
+		t.Fatalf("got %q", resp)
 	}
 }
 

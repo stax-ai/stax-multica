@@ -22,24 +22,38 @@ SET workspace_id = EXCLUDED.workspace_id,
     updated_at = now()
 RETURNING *;
 
--- name: CreateLinearAgentSessionRun :exec
-INSERT INTO linear_agent_session_run (autopilot_run_id, linear_session_id, workspace_id)
+-- name: CreateLinearAgentSessionDelivery :exec
+INSERT INTO linear_agent_session_delivery (webhook_delivery_id, linear_session_id, workspace_id)
 VALUES ($1, $2, $3)
-ON CONFLICT (autopilot_run_id) DO NOTHING;
+ON CONFLICT (webhook_delivery_id) DO NOTHING;
 
--- name: ClaimLinearAgentSessionRunResponse :one
--- Marks a run's outcome as posted. Returns no row when the run is not a
--- Linear session run or its outcome was already posted.
-UPDATE linear_agent_session_run
+-- name: ClaimLinearAgentSessionDeliveryResponse :one
+-- Marks a delivery's outcome as answered. Returns no row when the delivery
+-- is not a Linear session's or it was already answered.
+UPDATE linear_agent_session_delivery
 SET responded_at = now()
-WHERE autopilot_run_id = $1
+WHERE webhook_delivery_id = $1
   AND responded_at IS NULL
 RETURNING *;
 
--- name: ListLinearAgentSessionRunsForSession :many
-SELECT * FROM linear_agent_session_run
+-- name: ListLinearAgentSessionDeliveries :many
+SELECT * FROM linear_agent_session_delivery
 WHERE linear_session_id = $1
 ORDER BY created_at DESC;
+
+-- name: CancelQueuedLinearAgentDelivery :one
+-- Stops a Linear session's delivery that has no run yet and that no worker
+-- holds, so the delivery worker never dispatches it. Returns no row when the
+-- delivery has moved on (or a worker holds its lease).
+UPDATE webhook_delivery
+SET status = 'ignored',
+    error = 'stopped from Linear',
+    reason_code = 'stopped',
+    last_attempt_at = now()
+WHERE id = $1
+  AND status = 'queued'
+  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+RETURNING id;
 
 -- name: ListRecentLinearAgentSessionsByIssue :many
 -- Sessions on one Linear issue (by its key, e.g. ENG-123) active since $2.
@@ -51,3 +65,10 @@ LIMIT 5;
 
 -- name: TouchLinearAgentSession :exec
 UPDATE linear_agent_session SET updated_at = now() WHERE linear_session_id = $1;
+
+-- name: ReleaseLinearAgentSessionDeliveryResponse :exec
+-- Undoes a claim whose answer was not posted (a Stop that stopped nothing),
+-- so the run's own outcome still answers the session.
+UPDATE linear_agent_session_delivery
+SET responded_at = NULL
+WHERE webhook_delivery_id = $1;

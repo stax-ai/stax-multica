@@ -101,10 +101,12 @@ func TestEnrich(t *testing.T) {
 		t.Fatalf("unassigned issue must not carry assigneeId: %s", out)
 	}
 
+	// Only a session with no issue at all is enriched without one: when the
+	// session names an issue that can't be read, the ingress stops instead.
 	out, _ = Enrich(body, nil, "")
 	_ = json.Unmarshal(out, &got)
 	if got["issue"].(map[string]any)["assigned"] != false {
-		t.Fatalf("missing issue must read as unassigned: %s", out)
+		t.Fatalf("a session without an issue must read as unassigned: %s", out)
 	}
 }
 

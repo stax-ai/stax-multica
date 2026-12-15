@@ -11,21 +11,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const claimLinearAgentSessionRunResponse = `-- name: ClaimLinearAgentSessionRunResponse :one
-UPDATE linear_agent_session_run
-SET responded_at = now()
-WHERE autopilot_run_id = $1
-  AND responded_at IS NULL
-RETURNING autopilot_run_id, linear_session_id, workspace_id, responded_at, created_at
+const cancelQueuedLinearAgentDelivery = `-- name: CancelQueuedLinearAgentDelivery :one
+UPDATE webhook_delivery
+SET status = 'ignored',
+    error = 'stopped from Linear',
+    reason_code = 'stopped',
+    last_attempt_at = now()
+WHERE id = $1
+  AND status = 'queued'
+  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+RETURNING id
 `
 
-// Marks a run's outcome as posted. Returns no row when the run is not a
-// Linear session run or its outcome was already posted.
-func (q *Queries) ClaimLinearAgentSessionRunResponse(ctx context.Context, autopilotRunID pgtype.UUID) (LinearAgentSessionRun, error) {
-	row := q.db.QueryRow(ctx, claimLinearAgentSessionRunResponse, autopilotRunID)
-	var i LinearAgentSessionRun
+// Stops a Linear session's delivery that has no run yet and that no worker
+// holds, so the delivery worker never dispatches it. Returns no row when the
+// delivery has moved on (or a worker holds its lease).
+func (q *Queries) CancelQueuedLinearAgentDelivery(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, cancelQueuedLinearAgentDelivery, id)
+	var id_2 pgtype.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const claimLinearAgentSessionDeliveryResponse = `-- name: ClaimLinearAgentSessionDeliveryResponse :one
+UPDATE linear_agent_session_delivery
+SET responded_at = now()
+WHERE webhook_delivery_id = $1
+  AND responded_at IS NULL
+RETURNING webhook_delivery_id, linear_session_id, workspace_id, responded_at, created_at
+`
+
+// Marks a delivery's outcome as answered. Returns no row when the delivery
+// is not a Linear session's or it was already answered.
+func (q *Queries) ClaimLinearAgentSessionDeliveryResponse(ctx context.Context, webhookDeliveryID pgtype.UUID) (LinearAgentSessionDelivery, error) {
+	row := q.db.QueryRow(ctx, claimLinearAgentSessionDeliveryResponse, webhookDeliveryID)
+	var i LinearAgentSessionDelivery
 	err := row.Scan(
-		&i.AutopilotRunID,
+		&i.WebhookDeliveryID,
 		&i.LinearSessionID,
 		&i.WorkspaceID,
 		&i.RespondedAt,
@@ -34,40 +56,40 @@ func (q *Queries) ClaimLinearAgentSessionRunResponse(ctx context.Context, autopi
 	return i, err
 }
 
-const createLinearAgentSessionRun = `-- name: CreateLinearAgentSessionRun :exec
-INSERT INTO linear_agent_session_run (autopilot_run_id, linear_session_id, workspace_id)
+const createLinearAgentSessionDelivery = `-- name: CreateLinearAgentSessionDelivery :exec
+INSERT INTO linear_agent_session_delivery (webhook_delivery_id, linear_session_id, workspace_id)
 VALUES ($1, $2, $3)
-ON CONFLICT (autopilot_run_id) DO NOTHING
+ON CONFLICT (webhook_delivery_id) DO NOTHING
 `
 
-type CreateLinearAgentSessionRunParams struct {
-	AutopilotRunID  pgtype.UUID `json:"autopilot_run_id"`
-	LinearSessionID string      `json:"linear_session_id"`
-	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+type CreateLinearAgentSessionDeliveryParams struct {
+	WebhookDeliveryID pgtype.UUID `json:"webhook_delivery_id"`
+	LinearSessionID   string      `json:"linear_session_id"`
+	WorkspaceID       pgtype.UUID `json:"workspace_id"`
 }
 
-func (q *Queries) CreateLinearAgentSessionRun(ctx context.Context, arg CreateLinearAgentSessionRunParams) error {
-	_, err := q.db.Exec(ctx, createLinearAgentSessionRun, arg.AutopilotRunID, arg.LinearSessionID, arg.WorkspaceID)
+func (q *Queries) CreateLinearAgentSessionDelivery(ctx context.Context, arg CreateLinearAgentSessionDeliveryParams) error {
+	_, err := q.db.Exec(ctx, createLinearAgentSessionDelivery, arg.WebhookDeliveryID, arg.LinearSessionID, arg.WorkspaceID)
 	return err
 }
 
-const listLinearAgentSessionRunsForSession = `-- name: ListLinearAgentSessionRunsForSession :many
-SELECT autopilot_run_id, linear_session_id, workspace_id, responded_at, created_at FROM linear_agent_session_run
+const listLinearAgentSessionDeliveries = `-- name: ListLinearAgentSessionDeliveries :many
+SELECT webhook_delivery_id, linear_session_id, workspace_id, responded_at, created_at FROM linear_agent_session_delivery
 WHERE linear_session_id = $1
 ORDER BY created_at DESC
 `
 
-func (q *Queries) ListLinearAgentSessionRunsForSession(ctx context.Context, linearSessionID string) ([]LinearAgentSessionRun, error) {
-	rows, err := q.db.Query(ctx, listLinearAgentSessionRunsForSession, linearSessionID)
+func (q *Queries) ListLinearAgentSessionDeliveries(ctx context.Context, linearSessionID string) ([]LinearAgentSessionDelivery, error) {
+	rows, err := q.db.Query(ctx, listLinearAgentSessionDeliveries, linearSessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []LinearAgentSessionRun{}
+	items := []LinearAgentSessionDelivery{}
 	for rows.Next() {
-		var i LinearAgentSessionRun
+		var i LinearAgentSessionDelivery
 		if err := rows.Scan(
-			&i.AutopilotRunID,
+			&i.WebhookDeliveryID,
 			&i.LinearSessionID,
 			&i.WorkspaceID,
 			&i.RespondedAt,
@@ -200,6 +222,19 @@ func (q *Queries) ListRecentLinearAgentSessionsByIssue(ctx context.Context, arg 
 		return nil, err
 	}
 	return items, nil
+}
+
+const releaseLinearAgentSessionDeliveryResponse = `-- name: ReleaseLinearAgentSessionDeliveryResponse :exec
+UPDATE linear_agent_session_delivery
+SET responded_at = NULL
+WHERE webhook_delivery_id = $1
+`
+
+// Undoes a claim whose answer was not posted (a Stop that stopped nothing),
+// so the run's own outcome still answers the session.
+func (q *Queries) ReleaseLinearAgentSessionDeliveryResponse(ctx context.Context, webhookDeliveryID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, releaseLinearAgentSessionDeliveryResponse, webhookDeliveryID)
+	return err
 }
 
 const touchLinearAgentSession = `-- name: TouchLinearAgentSession :exec

@@ -41,10 +41,15 @@ type Config struct {
 	ClientSecret  string
 	WebhookSecret string
 	Scopes        string
+	// Workspaces, when non-empty, lists the slugs of the only workspaces
+	// whose triggers may take Linear sessions. Empty allows every workspace
+	// on the deployment.
+	Workspaces []string
 }
 
 // ConfigFromEnv reads LINEAR_AGENT_CLIENT_ID, LINEAR_AGENT_CLIENT_SECRET,
-// LINEAR_AGENT_WEBHOOK_SECRET and the optional LINEAR_AGENT_SCOPES.
+// LINEAR_AGENT_WEBHOOK_SECRET, the optional LINEAR_AGENT_SCOPES and the
+// optional LINEAR_AGENT_WORKSPACES (comma-separated workspace slugs).
 func ConfigFromEnv() Config {
 	cfg := Config{
 		ClientID:      strings.TrimSpace(os.Getenv("LINEAR_AGENT_CLIENT_ID")),
@@ -55,7 +60,25 @@ func ConfigFromEnv() Config {
 	if cfg.Scopes == "" {
 		cfg.Scopes = DefaultScopes
 	}
+	for _, slug := range strings.Split(os.Getenv("LINEAR_AGENT_WORKSPACES"), ",") {
+		if slug = strings.TrimSpace(slug); slug != "" {
+			cfg.Workspaces = append(cfg.Workspaces, slug)
+		}
+	}
 	return cfg
+}
+
+// WorkspaceAllowed reports whether a workspace may take Linear sessions.
+func (c Config) WorkspaceAllowed(slug string) bool {
+	if len(c.Workspaces) == 0 {
+		return true
+	}
+	for _, s := range c.Workspaces {
+		if strings.EqualFold(s, slug) {
+			return true
+		}
+	}
+	return false
 }
 
 // Configured reports whether every credential the integration needs is set.
@@ -97,6 +120,11 @@ func NewClient(cfg Config, apiBase string, hc *http.Client) *Client {
 
 // Enabled reports whether the client can be used.
 func (c *Client) Enabled() bool { return c != nil }
+
+// WorkspaceAllowed reports whether a workspace may take Linear sessions.
+func (c *Client) WorkspaceAllowed(slug string) bool {
+	return c != nil && c.cfg.WorkspaceAllowed(slug)
+}
 
 // WebhookSecret is the signing secret Linear uses for this app's webhooks.
 func (c *Client) WebhookSecret() string {

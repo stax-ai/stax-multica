@@ -1660,12 +1660,12 @@ type LinearAgentSession struct {
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
 }
 
-type LinearAgentSessionRun struct {
-	AutopilotRunID  pgtype.UUID        `json:"autopilot_run_id"`
-	LinearSessionID string             `json:"linear_session_id"`
-	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
-	RespondedAt     pgtype.Timestamptz `json:"responded_at"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+type LinearAgentSessionDelivery struct {
+	WebhookDeliveryID pgtype.UUID        `json:"webhook_delivery_id"`
+	LinearSessionID   string             `json:"linear_session_id"`
+	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
+	RespondedAt       pgtype.Timestamptz `json:"responded_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 }
 
 type MaintenanceJob struct {
