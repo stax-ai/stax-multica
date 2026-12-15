@@ -1066,12 +1066,6 @@ type persistDeliveryInput struct {
 // (existing-row, true, nil) after bumping attempt_count on the prior row.
 // Any other error bubbles up so the handler can 500 cleanly.
 func (h *Handler) persistInboundDelivery(r *http.Request, in persistDeliveryInput) (db.WebhookDelivery, bool, error) {
-	return h.persistInboundDeliveryCtx(r.Context(), in)
-}
-
-// persistInboundDeliveryCtx is persistInboundDelivery for callers without a
-// request, such as the Linear agent ingress after it has answered Linear.
-func (h *Handler) persistInboundDeliveryCtx(ctx context.Context, in persistDeliveryInput) (db.WebhookDelivery, bool, error) {
 	params := db.CreateWebhookDeliveryParams{
 		ID:              dbid.NewV7(),
 		WorkspaceID:     in.WorkspaceID,
@@ -1092,7 +1086,7 @@ func (h *Handler) persistInboundDeliveryCtx(ctx context.Context, in persistDeliv
 		params.ContentType = pgtype.Text{String: in.ContentType, Valid: true}
 	}
 
-	delivery, err := h.Queries.CreateWebhookDelivery(ctx, params)
+	delivery, err := h.Queries.CreateWebhookDelivery(r.Context(), params)
 	if err == nil {
 		return delivery, false, nil
 	}
@@ -1100,14 +1094,14 @@ func (h *Handler) persistInboundDeliveryCtx(ctx context.Context, in persistDeliv
 		return db.WebhookDelivery{}, false, err
 	}
 	// Dedupe collision: fetch the original row, bump attempt count.
-	existing, lookupErr := h.Queries.GetWebhookDeliveryByTriggerAndDedupe(ctx, db.GetWebhookDeliveryByTriggerAndDedupeParams{
+	existing, lookupErr := h.Queries.GetWebhookDeliveryByTriggerAndDedupe(r.Context(), db.GetWebhookDeliveryByTriggerAndDedupeParams{
 		TriggerID: in.TriggerID,
 		DedupeKey: pgtype.Text{String: in.DedupeKey, Valid: true},
 	})
 	if lookupErr != nil {
 		return db.WebhookDelivery{}, false, fmt.Errorf("lookup duplicate delivery: %w", lookupErr)
 	}
-	bumped, bumpErr := h.Queries.BumpWebhookDeliveryAttempt(ctx, existing.ID)
+	bumped, bumpErr := h.Queries.BumpWebhookDeliveryAttempt(r.Context(), existing.ID)
 	if bumpErr != nil {
 		// Still treat as duplicate; just log the bump failure so the
 		// operator can investigate, returning the row we DID read.

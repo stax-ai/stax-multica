@@ -506,7 +506,7 @@ func TestLinearAgentRelayMirrorsAgentComments(t *testing.T) {
 	relay.OnAgentComment(ctx, issueID, agentID, "Opened PR #12 with the fix.")
 	relay.OnAgentComment(ctx, other, agentID, "Not for Linear.")
 
-	thoughts := fake.bodies("thought")
+	thoughts := fake.bodies("response")
 	if len(thoughts) != 1 || !strings.Contains(thoughts[0], "Engineer (relay test)") || !strings.Contains(thoughts[0], "Opened PR #12") {
 		t.Fatalf("expected one mirrored comment, got %q", thoughts)
 	}
@@ -567,17 +567,17 @@ func TestLinearAgentMirrorSkipsDisallowedWorkspacesAndPrivateProjects(t *testing
 	denied := &linearagent.Relay{Queries: testHandler.Queries, Poster: testHandler.LinearAgent,
 		WorkspaceAllowed: func(string) bool { return false }}
 	denied.OnAgentComment(ctx, public, agentID, "From a workspace outside the allowlist.")
-	if got := fake.bodies("thought"); len(got) != 0 {
+	if got := fake.bodies("response"); len(got) != 0 {
 		t.Fatalf("a workspace outside the allowlist must not be mirrored, got %q", got)
 	}
 
 	newTestRelay().OnAgentComment(ctx, private, agentID, "Private project detail.")
-	if got := fake.bodies("thought"); len(got) != 0 {
+	if got := fake.bodies("response"); len(got) != 0 {
 		t.Fatalf("a private project's comments must not be mirrored, got %q", got)
 	}
 
 	newTestRelay().OnAgentComment(ctx, public, agentID, "Public progress.")
-	if got := fake.bodies("thought"); len(got) != 1 || !strings.Contains(got[0], "Public progress.") {
+	if got := fake.bodies("response"); len(got) != 1 || !strings.Contains(got[0], "Public progress.") {
 		t.Fatalf("expected the public comment mirrored, got %q", got)
 	}
 }
@@ -622,6 +622,7 @@ func TestLinearAgentRelayAnswersCancelledCreateIssueTask(t *testing.T) {
 	_, rootID := linkRunToIssue(t, runID, agentID, "issue_created", "cancelled")
 
 	relay := newTestRelay()
+	relay.CancelSettle = time.Millisecond
 	relay.OnTaskCancelled(ctx, rootID)
 	relay.OnTaskCancelled(ctx, rootID)
 	resp := fake.bodies("response")
@@ -665,5 +666,31 @@ func TestLinearAgentWorkerGivingUpAnswersSession(t *testing.T) {
 	errs := fake.bodies("error")
 	if len(errs) != 1 || !strings.Contains(errs[0], "trigger was turned off") {
 		t.Fatalf("expected the session told why nothing started, got %q", errs)
+	}
+}
+
+// After a session's final answer, a mirrored comment is a response, so Linear
+// doesn't show the session as working again; before it, a thought.
+func TestLinearAgentMirrorKindFollowsSessionState(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, agentID := startLinearSession(t, fake, "sess-mirror-kind")
+	issueID := dbfx.Issue(t, "ENG-4242: Export breaks")
+	before := len(fake.bodies("thought"))
+
+	newTestRelay().OnAgentComment(ctx, issueID, agentID, "Still working.")
+	if got := fake.bodies("thought"); len(got) != before+1 || !strings.Contains(got[len(got)-1], "Still working.") {
+		t.Fatalf("while an answer is pending a comment is a thought, got %q", got)
+	}
+
+	if _, err := testPool.Exec(ctx, `UPDATE autopilot_run SET status = 'completed', result = '{"output":"All done."}' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	newTestRelay().OnRunDone(ctx, runID, linearagent.RunCompleted)
+	newTestRelay().OnAgentComment(ctx, issueID, agentID, "Opened the PR.")
+	resp := fake.bodies("response")
+	if len(resp) != 2 || !strings.Contains(resp[1], "Opened the PR.") {
+		t.Fatalf("after the answer a comment is a response, got %q", resp)
 	}
 }

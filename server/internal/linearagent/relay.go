@@ -58,6 +58,10 @@ type Relay struct {
 	AppURL string
 	// Retry overrides DefaultRetry for final answers (zero uses the default).
 	Retry Retry
+	// CancelSettle is how long OnTaskCancelled waits before deciding a
+	// cancellation ended the run (zero uses DefaultCancelSettle): a rerun
+	// cancels the queued task before it enqueues the replacement.
+	CancelSettle time.Duration
 	// WorkspaceAllowed limits which workspaces' agent comments are mirrored
 	// (nil allows all). It is the same allowlist that routes sessions.
 	WorkspaceAllowed func(slug string) bool
@@ -93,6 +97,9 @@ type Retry struct {
 	Attempts int
 	Backoff  time.Duration // tripled after each attempt
 }
+
+// DefaultCancelSettle is the default for Relay.CancelSettle.
+const DefaultCancelSettle = 5 * time.Second
 
 // DefaultRetry tries four times over about 13 seconds.
 var DefaultRetry = Retry{Attempts: 4, Backoff: time.Second}
@@ -281,6 +288,39 @@ func (r *Relay) OnTaskCancelled(ctx context.Context, taskID string) {
 	if !found {
 		return
 	}
+	// A cancellation is also how a queued task is replaced (reassigned to
+	// another agent, or rerun); a rerun enqueues its replacement just after
+	// the cancel. Wait, then answer only if this is still the run's dispatch.
+	wait := r.CancelSettle
+	if wait <= 0 {
+		wait = DefaultCancelSettle
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(wait):
+	}
+	// A replacement takes over the run's dispatch (autopilot_run.task_id), so
+	// look again: the cancelled task must still be in the open run's chain,
+	// with no attempt left running.
+	current, err := r.Queries.GetAutopilotRunByIssue(ctx, task.IssueID)
+	if err != nil || current.ID != run.ID {
+		return
+	}
+	found = false
+	for _, t := range r.dispatchChain(ctx, current) {
+		if t.ID == task.ID {
+			found = true
+		}
+		switch t.Status {
+		case "completed", "failed", "cancelled":
+		default:
+			return
+		}
+	}
+	if !found {
+		return
+	}
 	sd, err := r.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID)
 	if err != nil {
 		return
@@ -409,7 +449,13 @@ func (r *Relay) OnAgentComment(ctx context.Context, issueID, authorID, content s
 	}
 	body := fmt.Sprintf("%s commented on %s:\n\n%s", who, key, Truncate(redact.Text(content), maxCommentBody))
 	for _, s := range sessions {
-		if err := r.Poster.CreateActivity(ctx, s.LinearSessionID, ActivityThought, body, false); err != nil {
+		// After a session's final answer, a thought would make Linear show it
+		// as working again with nothing left to close it; post a response.
+		kind := ActivityThought
+		if r.sessionAnswered(ctx, s.LinearSessionID) {
+			kind = ActivityResponse
+		}
+		if err := r.Poster.CreateActivity(ctx, s.LinearSessionID, kind, body, false); err != nil {
 			slog.Warn("linear agent relay: post comment failed", "linear_session_id", s.LinearSessionID, "error", err)
 			continue
 		}
@@ -418,4 +464,19 @@ func (r *Relay) OnAgentComment(ctx context.Context, issueID, authorID, content s
 			slog.Warn("linear agent relay: touch session failed", "linear_session_id", s.LinearSessionID, "error", err)
 		}
 	}
+}
+
+// sessionAnswered reports whether every delivery of a session has its final
+// answer (a session with no deliveries counts as answered).
+func (r *Relay) sessionAnswered(ctx context.Context, sessionID string) bool {
+	deliveries, err := r.Queries.ListLinearAgentSessionDeliveries(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	for _, d := range deliveries {
+		if !d.RespondedAt.Valid {
+			return false
+		}
+	}
+	return true
 }

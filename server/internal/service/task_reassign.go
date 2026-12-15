@@ -316,6 +316,9 @@ func (s *TaskService) ReassignQueuedIssueTask(
 		if err := SettleTerminalTaskState(ctx, qtx, cancelled); err != nil {
 			return fmt.Errorf("settle reassigned task state: %w", err)
 		}
+		if err := adoptReplacementDispatch(ctx, qtx, issue.ID, lockedSource.ID, targetTask.ID); err != nil {
+			return fmt.Errorf("move autopilot run to replacement task: %w", err)
+		}
 
 		// Only direct-assign queued tasks (no triggering comments, no wakeup)
 		// update issue ownership — and only if the live locked issue is still
