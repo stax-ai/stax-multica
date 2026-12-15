@@ -129,3 +129,19 @@ func TestStopAutopilotRunCancelsTask(t *testing.T) {
 		t.Fatalf("task status = %q err=%v", task.Status, err)
 	}
 }
+
+// Deleting a create_issue run's issue fails the run in SQL; it must still be
+// announced like every other way a run ends.
+func TestFailAutopilotRunsByIssuePublishesRunDone(t *testing.T) {
+	fx, _, run, _ := stopFixture(t)
+	ctx := context.Background()
+	issueID := fx.Issue(t, "run issue")
+	fx.Exec(t, `UPDATE autopilot_run SET status = 'issue_created', issue_id = $2 WHERE id = $1`, run.ID, util.MustParseUUID(issueID))
+	rec := recordRunDone(fx.svc.Bus)
+	if err := fx.svc.FailAutopilotRunsByIssue(ctx, util.MustParseUUID(issueID)); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.statuses(util.UUIDToString(run.ID)); len(got) != 1 || got[0] != "failed" {
+		t.Fatalf("run_done statuses = %v, want [failed]", got)
+	}
+}

@@ -23,6 +23,8 @@ func registerLinearAgentListeners(bus *events.Bus, h *handler.Handler, flags *fe
 		Poster:  h.LinearAgent,
 		Enabled: func(ctx context.Context) bool { return featureflags.LinearAgentsEnabled(ctx, flags) },
 		AppURL:  appURLFromEnv(),
+		// Comments are mirrored only from workspaces allowed to take sessions.
+		WorkspaceAllowed: h.LinearAgent.WorkspaceAllowed,
 	}
 	subscribeLinearAgentRelay(bus, relay)
 }
@@ -46,6 +48,19 @@ func subscribeLinearAgentRelay(bus *events.Bus, relay *linearagent.Relay) {
 			return
 		}
 		go relay.OnRunDone(ctx, runID, status)
+	})
+	// A create_issue run stays open when its task is cancelled, so no
+	// run_done fires for it: answer the session from the cancellation.
+	bus.Subscribe(protocol.EventTaskCancelled, func(e events.Event) {
+		payload, ok := e.Payload.(map[string]any)
+		if !ok {
+			return
+		}
+		taskID, _ := payload["task_id"].(string)
+		if taskID == "" {
+			return
+		}
+		go relay.OnTaskCancelled(ctx, taskID)
 	})
 
 	bus.Subscribe(protocol.EventCommentCreated, func(e events.Event) {

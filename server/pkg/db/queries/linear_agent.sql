@@ -72,3 +72,6 @@ UPDATE linear_agent_session SET updated_at = now() WHERE linear_session_id = $1;
 UPDATE linear_agent_session_delivery
 SET responded_at = NULL
 WHERE webhook_delivery_id = $1;
+
+-- name: GetLinearAgentSessionDelivery :one
+SELECT * FROM linear_agent_session_delivery WHERE webhook_delivery_id = $1;

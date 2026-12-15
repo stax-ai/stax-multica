@@ -58,6 +58,9 @@ type Relay struct {
 	AppURL string
 	// Retry overrides DefaultRetry for final answers (zero uses the default).
 	Retry Retry
+	// WorkspaceAllowed limits which workspaces' agent comments are mirrored
+	// (nil allows all). It is the same allowlist that routes sessions.
+	WorkspaceAllowed func(slug string) bool
 }
 
 func (r *Relay) active(ctx context.Context) bool {
@@ -126,14 +129,19 @@ func (r *Relay) OnRunDone(ctx context.Context, runID, status string) {
 		return
 	}
 	kind, body := r.runOutcome(ctx, run, status)
+	r.postClaimed(ctx, run.WebhookDeliveryID, sd.LinearSessionID, kind, body)
+}
+
+// postClaimed posts a claimed delivery's answer. If it can't be posted, the
+// claim is released so a later event can still deliver it.
+func (r *Relay) postClaimed(ctx context.Context, deliveryID pgtype.UUID, sessionID, kind, body string) {
 	retry := r.Retry
 	if retry.Attempts <= 0 {
 		retry = DefaultRetry
 	}
-	if err := PostWithRetry(ctx, r.Poster, retry, sd.LinearSessionID, kind, body); err != nil {
-		// Leave the answer unclaimed so a later settle event can still post it.
-		if rerr := r.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID); rerr != nil {
-			slog.Warn("linear agent relay: release claim failed", "run_id", runID, "error", rerr)
+	if err := PostWithRetry(ctx, r.Poster, retry, sessionID, kind, body); err != nil {
+		if rerr := r.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, deliveryID); rerr != nil {
+			slog.Warn("linear agent relay: release claim failed", "linear_session_id", sessionID, "error", rerr)
 		}
 	}
 }
@@ -144,8 +152,18 @@ func (r *Relay) runOutcome(ctx context.Context, run db.AutopilotRun, status stri
 	if ap, err := r.Queries.GetAutopilot(ctx, run.AutopilotID); err == nil && ap.Title != "" {
 		title = ap.Title
 	}
+	// The task that decided the run: for create_issue, the newest attempt of
+	// its dispatch chain (a retry can succeed after the first task failed).
 	var task *db.AgentTaskQueue
-	if run.TaskID.Valid {
+	if chain := r.dispatchChain(ctx, run); len(chain) > 0 {
+		task = &chain[len(chain)-1]
+		for i := len(chain) - 1; i >= 0; i-- {
+			if chain[i].Status == "completed" {
+				task = &chain[i]
+				break
+			}
+		}
+	} else if run.TaskID.Valid {
 		if t, err := r.Queries.GetAgentTask(ctx, run.TaskID); err == nil {
 			task = &t
 		}
@@ -171,7 +189,7 @@ func (r *Relay) runOutcome(ctx context.Context, run db.AutopilotRun, status stri
 	case RunSkipped:
 		body = title + " did not start."
 		if reason != "" {
-			body = title + " did not start: " + redact.Text(Truncate(reason, 1500))
+			body = title + " did not start: " + Truncate(redact.Text(reason), 1500)
 		}
 		return ActivityError, body
 	default:
@@ -180,10 +198,102 @@ func (r *Relay) runOutcome(ctx context.Context, run db.AutopilotRun, status stri
 		}
 		body = title + " failed."
 		if reason != "" {
-			body += "\n\n" + redact.Text(Truncate(reason, 1500))
+			body += "\n\n" + Truncate(redact.Text(reason), 1500)
 		}
 		return ActivityError, body
 	}
+}
+
+// dispatchChain returns a create_issue run's dispatch attempts, oldest
+// first: its root task (recorded on the run, or else the issue creator's
+// oldest non-retry task) and the retries that descend from it. Tasks other
+// agents ran on the issue (mentions, replies) are not part of it. It mirrors
+// AutopilotService.loadDispatchChain without persisting anything.
+func (r *Relay) dispatchChain(ctx context.Context, run db.AutopilotRun) []db.AgentTaskQueue {
+	if !run.IssueID.Valid {
+		return nil
+	}
+	tasks, err := r.Queries.ListTasksByIssue(ctx, run.IssueID) // newest first
+	if err != nil {
+		return nil
+	}
+	root := run.TaskID
+	if !root.Valid {
+		issue, err := r.Queries.GetIssue(ctx, run.IssueID)
+		if err != nil || issue.CreatorType != "agent" {
+			return nil
+		}
+		for _, t := range tasks {
+			if !t.RetryOfTaskID.Valid && t.AgentID == issue.CreatorID {
+				root = t.ID
+			}
+		}
+		if !root.Valid {
+			return nil
+		}
+	}
+	in := map[pgtype.UUID]bool{}
+	var chain []db.AgentTaskQueue
+	for i := len(tasks) - 1; i >= 0; i-- {
+		t := tasks[i]
+		if t.ID != root && !(t.RetryOfTaskID.Valid && in[t.RetryOfTaskID]) {
+			continue
+		}
+		in[t.ID] = true
+		chain = append(chain, t)
+	}
+	return chain
+}
+
+// OnTaskCancelled answers the session of a create_issue run whose dispatch
+// was cancelled in Multica. Such a run stays open (its issue may still be
+// picked up), so no run_done fires; once no attempt is left running, the
+// session is told it was cancelled. run_only cancellations settle the run
+// and arrive through OnRunDone.
+func (r *Relay) OnTaskCancelled(ctx context.Context, taskID string) {
+	if !r.active(ctx) {
+		return
+	}
+	id, err := util.ParseUUID(taskID)
+	if err != nil {
+		return
+	}
+	task, err := r.Queries.GetAgentTask(ctx, id)
+	if err != nil || task.AutopilotRunID.Valid || !task.IssueID.Valid {
+		return
+	}
+	run, err := r.Queries.GetAutopilotRunByIssue(ctx, task.IssueID)
+	if err != nil || !run.WebhookDeliveryID.Valid {
+		return
+	}
+	chain := r.dispatchChain(ctx, run)
+	found := false
+	for _, t := range chain {
+		if t.ID == task.ID {
+			found = true
+		}
+		switch t.Status {
+		case "completed", "failed", "cancelled":
+		default:
+			return // another attempt is still running
+		}
+	}
+	if !found {
+		return
+	}
+	sd, err := r.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID)
+	if err != nil {
+		return
+	}
+	title := "The Multica run"
+	if ap, err := r.Queries.GetAutopilot(ctx, run.AutopilotID); err == nil && ap.Title != "" {
+		title = ap.Title
+	}
+	body := title + " was cancelled in Multica."
+	if ref := r.issueRef(ctx, run.IssueID); ref != "" {
+		body += "\n\nMultica issue: " + ref
+	}
+	r.postClaimed(ctx, run.WebhookDeliveryID, sd.LinearSessionID, ActivityResponse, body)
 }
 
 // issueRef names a Multica issue as "KEY-12: title", linked when the app
@@ -266,6 +376,21 @@ func (r *Relay) OnAgentComment(ctx context.Context, issueID, authorID, content s
 	if key == "" {
 		return
 	}
+	ws, err := r.Queries.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return
+	}
+	// The same allowlist that routes sessions decides whose comments leave.
+	if r.WorkspaceAllowed != nil && !r.WorkspaceAllowed(ws.Slug) {
+		return
+	}
+	// Comments in a private project are for its members only.
+	if issue.ProjectID.Valid {
+		project, err := r.Queries.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: issue.ProjectID, WorkspaceID: issue.WorkspaceID})
+		if err != nil || project.Visibility == "private" {
+			return
+		}
+	}
 	sessions, err := r.Queries.ListRecentLinearAgentSessionsByIssue(ctx, db.ListRecentLinearAgentSessionsByIssueParams{
 		LinearIssueIdentifier: key,
 		UpdatedAt:             pgtype.Timestamptz{Time: r.now().Add(-sessionCommentWindow), Valid: true},
@@ -279,7 +404,7 @@ func (r *Relay) OnAgentComment(ctx context.Context, issueID, authorID, content s
 			who = agent.Name
 		}
 	}
-	if ws, err := r.Queries.GetWorkspace(ctx, issue.WorkspaceID); err == nil && ws.Name != "" {
+	if ws.Name != "" {
 		who = fmt.Sprintf("%s (%s)", who, ws.Name)
 	}
 	body := fmt.Sprintf("%s commented on %s:\n\n%s", who, key, Truncate(redact.Text(content), maxCommentBody))

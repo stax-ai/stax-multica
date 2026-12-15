@@ -18,6 +18,8 @@ import (
 	"github.com/multica-ai/multica/server/internal/linearagent"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
+	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
 // LinearAgentTriggerLabel marks the webhook triggers the Linear agent ingress
@@ -202,9 +204,32 @@ func (h *Handler) processLinearAgentEvent(ctx context.Context, ev linearagent.Se
 	if len(queued) > 0 {
 		parts = append(parts, "Queued "+strings.Join(queued, " and ")+"; it will start shortly.")
 	}
-	if len(parts) > 0 {
+	// The worker is only woken after this, but its poll can still pick a
+	// delivery up first. Linear shows the last activity as the session's
+	// state, so never post "Started" after a final answer.
+	if len(parts) > 0 && !h.linearAgentSessionAnswered(ctx, routes) {
 		post(linearagent.ActivityThought, strings.Join(parts, " ")+" I'll post the result here.", false)
 	}
+	if h.WebhookDeliveryWorker != nil {
+		h.WebhookDeliveryWorker.Notify()
+	}
+}
+
+// linearAgentSessionAnswered reports whether every started or queued route's
+// delivery already has its final answer.
+func (h *Handler) linearAgentSessionAnswered(ctx context.Context, routes []linearAgentRoute) bool {
+	pending := 0
+	for _, rt := range routes {
+		if rt.duplicate || !rt.deliveryID.Valid || (rt.run != nil && rt.run.Status == "skipped") {
+			continue
+		}
+		pending++
+		d, err := h.Queries.GetLinearAgentSessionDelivery(ctx, rt.deliveryID)
+		if err != nil || !d.RespondedAt.Valid {
+			return false
+		}
+	}
+	return pending > 0
 }
 
 // loadLinearIssue reads the session's issue, retrying transient failures.
@@ -278,10 +303,11 @@ func (h *Handler) routeLinearAgentEvent(ctx context.Context, ev linearagent.Sess
 }
 
 // admitLinearAgentDelivery records a webhook delivery for one trigger, links
-// it to the Linear session, and admits its run the way the public autopilot
-// webhook does. The link is written before admission, so the delivery worker
-// can never start a run the session doesn't know about. The stored raw body is
-// the enriched payload, so the worker re-derives the same envelope.
+// it to the Linear session in the same transaction, and admits its run the
+// way the public autopilot webhook does, so the delivery worker can never
+// start a run the session doesn't know about. It does not wake the worker:
+// the caller does, after telling the session what started. The stored raw
+// body is the enriched payload, so the worker re-derives the same envelope.
 //
 // It returns the delivery (invalid when none was recorded), the admitted run
 // (nil when admission failed or is still pending), and whether this was a
@@ -295,7 +321,7 @@ func (h *Handler) admitLinearAgentDelivery(
 	event, dedupeKey string,
 ) (pgtype.UUID, *db.AutopilotRun, bool, error) {
 	headers, _ := json.Marshal(map[string]any{"x-event-type": event, "user-agent": "Linear-Agent-Ingress"})
-	delivery, dup, err := h.persistInboundDeliveryCtx(ctx, persistDeliveryInput{
+	delivery, dup, err := h.persistLinearAgentDelivery(ctx, persistDeliveryInput{
 		WorkspaceID:     autopilot.WorkspaceID,
 		AutopilotID:     autopilot.ID,
 		TriggerID:       trig.ID,
@@ -307,22 +333,9 @@ func (h *Handler) admitLinearAgentDelivery(
 		ContentType:     "application/json",
 		RawBody:         enriched,
 		SelectedHeaders: headers,
-	})
+	}, sessionID)
 	if err != nil {
 		return pgtype.UUID{}, nil, false, err
-	}
-	if err := h.Queries.CreateLinearAgentSessionDelivery(ctx, db.CreateLinearAgentSessionDeliveryParams{
-		WebhookDeliveryID: delivery.ID,
-		LinearSessionID:   sessionID,
-		WorkspaceID:       autopilot.WorkspaceID,
-	}); err != nil {
-		if !dup {
-			// Without the link the run's outcome could never reach the
-			// session, so don't start it.
-			h.finaliseDeliveryTerminalCtx(ctx, delivery.ID, deliveryStatusFailed, http.StatusOK,
-				map[string]any{"status": "failed"}, "link linear session: "+err.Error())
-		}
-		return pgtype.UUID{}, nil, dup, fmt.Errorf("link linear session: %w", err)
 	}
 	if dup {
 		run, err := h.Queries.GetAutopilotRunByWebhookDelivery(ctx, delivery.ID)
@@ -342,9 +355,7 @@ func (h *Handler) admitLinearAgentDelivery(
 				map[string]any{"status": "ignored", "reason_code": "quota_exceeded"}, quotaErr.Error(), "quota_exceeded")
 			return delivery.ID, nil, false, err
 		}
-		if h.WebhookDeliveryWorker != nil {
-			h.WebhookDeliveryWorker.Notify()
-		}
+		// The delivery stays queued; the caller wakes the worker.
 		return delivery.ID, nil, false, err
 	}
 	bodyJSON, _ := json.Marshal(map[string]any{"status": "accepted", "run_id": uuidToString(run.ID)})
@@ -355,10 +366,111 @@ func (h *Handler) admitLinearAgentDelivery(
 	}); err != nil {
 		slog.Warn("linear agent: persist acknowledgement failed", "delivery_id", uuidToString(delivery.ID), "error", err)
 	}
-	if h.WebhookDeliveryWorker != nil {
-		h.WebhookDeliveryWorker.Notify()
-	}
 	return delivery.ID, run, false, nil
+}
+
+// persistLinearAgentDelivery stores a delivery and its session link in one
+// transaction. A redelivery (dedupe collision) returns the original delivery,
+// linking it if it somehow isn't.
+func (h *Handler) persistLinearAgentDelivery(ctx context.Context, in persistDeliveryInput, sessionID string) (db.WebhookDelivery, bool, error) {
+	link := func(q *db.Queries, deliveryID pgtype.UUID) error {
+		return q.CreateLinearAgentSessionDelivery(ctx, db.CreateLinearAgentSessionDeliveryParams{
+			WebhookDeliveryID: deliveryID,
+			LinearSessionID:   sessionID,
+			WorkspaceID:       in.WorkspaceID,
+		})
+	}
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		return db.WebhookDelivery{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	qtx := h.Queries.WithTx(tx)
+	params := db.CreateWebhookDeliveryParams{
+		ID:              dbid.NewV7(),
+		WorkspaceID:     in.WorkspaceID,
+		AutopilotID:     in.AutopilotID,
+		TriggerID:       in.TriggerID,
+		Provider:        in.Provider,
+		Event:           in.Event,
+		SignatureStatus: in.SignatureStatus,
+		Status:          deliveryStatusQueued,
+		SelectedHeaders: in.SelectedHeaders,
+		RawBody:         in.RawBody,
+		DedupeKey:       pgtype.Text{String: in.DedupeKey, Valid: in.DedupeKey != ""},
+		DedupeSource:    pgtype.Text{String: in.DedupeSource, Valid: in.DedupeKey != ""},
+		ContentType:     pgtype.Text{String: in.ContentType, Valid: in.ContentType != ""},
+	}
+	delivery, err := qtx.CreateWebhookDelivery(ctx, params)
+	if err == nil {
+		if err := link(qtx, delivery.ID); err != nil {
+			return db.WebhookDelivery{}, false, fmt.Errorf("link linear session: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return db.WebhookDelivery{}, false, err
+		}
+		return delivery, false, nil
+	}
+	if !isUniqueViolation(err) || in.DedupeKey == "" {
+		return db.WebhookDelivery{}, false, err
+	}
+	_ = tx.Rollback(ctx)
+	existing, err := h.Queries.GetWebhookDeliveryByTriggerAndDedupe(ctx, db.GetWebhookDeliveryByTriggerAndDedupeParams{
+		TriggerID: in.TriggerID,
+		DedupeKey: pgtype.Text{String: in.DedupeKey, Valid: true},
+	})
+	if err != nil {
+		return db.WebhookDelivery{}, false, fmt.Errorf("lookup duplicate delivery: %w", err)
+	}
+	if err := link(h.Queries, existing.ID); err != nil {
+		return db.WebhookDelivery{}, false, fmt.Errorf("link linear session: %w", err)
+	}
+	return existing, true, nil
+}
+
+// answerLinearAgentDeliveryWithoutRun tells a session that its queued
+// delivery ended without a run (the worker gave up, the quota ran out, or the
+// trigger or autopilot was turned off), since no run_done will ever come.
+// The delivery worker calls it for every delivery it finishes without a run.
+func (h *Handler) answerLinearAgentDeliveryWithoutRun(ctx context.Context, deliveryID pgtype.UUID, reason string) {
+	if !h.LinearAgent.Enabled() || h.Queries == nil {
+		return
+	}
+	sd, err := h.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, deliveryID)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("linear agent: claim delivery response failed", "delivery_id", uuidToString(deliveryID), "error", err)
+		}
+		return
+	}
+	body := "Multica could not start this request."
+	if msg := linearAgentDeliveryReason(reason); msg != "" {
+		body = "Multica could not start this request: " + msg
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), linearAgentProcessTimeout)
+	go func() {
+		defer cancel()
+		if err := linearagent.PostWithRetry(ctx, h.LinearAgent, linearagent.DefaultRetry, sd.LinearSessionID, linearagent.ActivityError, body); err != nil {
+			if rerr := h.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, deliveryID); rerr != nil {
+				slog.Warn("linear agent: release claim failed", "delivery_id", uuidToString(deliveryID), "error", rerr)
+			}
+		}
+	}()
+}
+
+// linearAgentDeliveryReason turns a worker's stored reason into a sentence.
+func linearAgentDeliveryReason(reason string) string {
+	switch reason {
+	case "trigger_disabled":
+		return "its trigger was turned off."
+	case "autopilot_paused":
+		return "the autopilot is paused."
+	case "autopilot_archived":
+		return "the autopilot was archived."
+	case "", "stopped from Linear":
+		return ""
+	}
+	return linearagent.Truncate(redact.Text(reason), 500)
 }
 
 // stopLinearAgentSession stops the session's unfinished runs when someone

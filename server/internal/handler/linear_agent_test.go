@@ -545,3 +545,125 @@ func TestLinearAgentRelayReleasesClaimWhenPostFails(t *testing.T) {
 		t.Fatalf("the released answer must post on the next event, got %q", errs)
 	}
 }
+
+func TestLinearAgentMirrorSkipsDisallowedWorkspacesAndPrivateProjects(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{}
+	withFakeLinear(t, fake)
+	if _, err := testHandler.Queries.UpsertLinearAgentSession(ctx, db.UpsertLinearAgentSessionParams{
+		LinearSessionID: "sess-mirror-scope", WorkspaceID: parseUUID(testWorkspaceID),
+		LinearIssueID: "lin-issue-8", LinearIssueIdentifier: "ENG-8181",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM linear_agent_session WHERE linear_session_id = 'sess-mirror-scope'`)
+	})
+	agentID := createWebhookTestAgent(t, "Engineer (mirror scope)")
+	public := dbfx.Issue(t, "ENG-8181: Public work")
+	privateProject := dbfx.Project(t, "Private mirror project", testutil.Cols{"visibility": "private"})
+	private := dbfx.Issue(t, "ENG-8181: Private work", testutil.Cols{"project_id": privateProject})
+
+	denied := &linearagent.Relay{Queries: testHandler.Queries, Poster: testHandler.LinearAgent,
+		WorkspaceAllowed: func(string) bool { return false }}
+	denied.OnAgentComment(ctx, public, agentID, "From a workspace outside the allowlist.")
+	if got := fake.bodies("thought"); len(got) != 0 {
+		t.Fatalf("a workspace outside the allowlist must not be mirrored, got %q", got)
+	}
+
+	newTestRelay().OnAgentComment(ctx, private, agentID, "Private project detail.")
+	if got := fake.bodies("thought"); len(got) != 0 {
+		t.Fatalf("a private project's comments must not be mirrored, got %q", got)
+	}
+
+	newTestRelay().OnAgentComment(ctx, public, agentID, "Public progress.")
+	if got := fake.bodies("thought"); len(got) != 1 || !strings.Contains(got[0], "Public progress.") {
+		t.Fatalf("expected the public comment mirrored, got %q", got)
+	}
+}
+
+// linkRunToIssue turns a session's run into a create_issue-shaped run on a
+// new issue whose dispatch chain is root (failed or cancelled) plus,
+// optionally, a retry.
+func linkRunToIssue(t *testing.T, runID, agentID, status, rootStatus string) (issueID, rootID string) {
+	t.Helper()
+	issueID = dbfx.Issue(t, "Linear session issue "+runID[:8])
+	rootID = dbfx.Task(t, agentID, testutil.Cols{"status": rootStatus, "issue_id": issueID, "runtime_id": testRuntimeID})
+	if _, err := testPool.Exec(context.Background(),
+		`UPDATE autopilot_run SET status = $2, issue_id = $3, task_id = $4 WHERE id = $1`, runID, status, issueID, rootID); err != nil {
+		t.Fatal(err)
+	}
+	return issueID, rootID
+}
+
+func TestLinearAgentRelayUsesRetryOutputForCreateIssueRun(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, agentID := startLinearSession(t, fake, "sess-retry-output")
+	issueID, rootID := linkRunToIssue(t, runID, agentID, "completed", "failed")
+	dbfx.Task(t, agentID, testutil.Cols{
+		"status": "completed", "issue_id": issueID, "runtime_id": testRuntimeID,
+		"retry_of_task_id": rootID, "result": `{"output":"Fixed on the retry."}`,
+	})
+
+	newTestRelay().OnRunDone(ctx, runID, linearagent.RunCompleted)
+	resp := fake.bodies("response")
+	if len(resp) != 1 || !strings.HasPrefix(resp[0], "Fixed on the retry.") {
+		t.Fatalf("expected the retry's output, got %q", resp)
+	}
+}
+
+func TestLinearAgentRelayAnswersCancelledCreateIssueTask(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	runID, agentID := startLinearSession(t, fake, "sess-cancel-create")
+	_, rootID := linkRunToIssue(t, runID, agentID, "issue_created", "cancelled")
+
+	relay := newTestRelay()
+	relay.OnTaskCancelled(ctx, rootID)
+	relay.OnTaskCancelled(ctx, rootID)
+	resp := fake.bodies("response")
+	if len(resp) != 1 || !strings.Contains(resp[0], "was cancelled in Multica") {
+		t.Fatalf("expected one cancelled answer, got %q", resp)
+	}
+}
+
+// Admission fails at ingress, the delivery stays queued, and the worker then
+// finishes it without a run (here: the trigger was turned off meanwhile).
+// No run_done fires, so the worker's completion must answer the session.
+func TestLinearAgentWorkerGivingUpAnswersSession(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
+	withFakeLinear(t, fake)
+	autopilotID, triggerID := createLinearAgentTrigger(t, "lin-alex")
+	delivery, dup, err := testHandler.persistLinearAgentDelivery(ctx, persistDeliveryInput{
+		WorkspaceID: parseUUID(testWorkspaceID), AutopilotID: parseUUID(autopilotID), TriggerID: parseUUID(triggerID),
+		Provider: "generic", Event: "AgentSessionEvent", DedupeKey: "linear-session:sess-worker-gives-up:created",
+		DedupeSource: "linear-agent", SignatureStatus: sigStatusValid, ContentType: "application/json",
+		RawBody: linearSessionBody("sess-worker-gives-up", "created"), SelectedHeaders: []byte(`{}`),
+	}, "sess-worker-gives-up")
+	if err != nil || dup {
+		t.Fatalf("persist: dup=%v err=%v", dup, err)
+	}
+	// Claim this delivery first, ahead of anything else queued.
+	if _, err := testPool.Exec(ctx, `UPDATE webhook_delivery SET available_at = '2000-01-01' WHERE id = $1`, delivery.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(ctx, `UPDATE autopilot_trigger SET enabled = false WHERE id = $1`, triggerID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewWebhookDeliveryWorker(testHandler).ProcessNext(ctx); err != nil {
+		t.Fatalf("process: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for len(fake.bodies("error")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	errs := fake.bodies("error")
+	if len(errs) != 1 || !strings.Contains(errs[0], "trigger was turned off") {
+		t.Fatalf("expected the session told why nothing started, got %q", errs)
+	}
+}

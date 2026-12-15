@@ -73,6 +73,23 @@ func (q *Queries) CreateLinearAgentSessionDelivery(ctx context.Context, arg Crea
 	return err
 }
 
+const getLinearAgentSessionDelivery = `-- name: GetLinearAgentSessionDelivery :one
+SELECT webhook_delivery_id, linear_session_id, workspace_id, responded_at, created_at FROM linear_agent_session_delivery WHERE webhook_delivery_id = $1
+`
+
+func (q *Queries) GetLinearAgentSessionDelivery(ctx context.Context, webhookDeliveryID pgtype.UUID) (LinearAgentSessionDelivery, error) {
+	row := q.db.QueryRow(ctx, getLinearAgentSessionDelivery, webhookDeliveryID)
+	var i LinearAgentSessionDelivery
+	err := row.Scan(
+		&i.WebhookDeliveryID,
+		&i.LinearSessionID,
+		&i.WorkspaceID,
+		&i.RespondedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listLinearAgentSessionDeliveries = `-- name: ListLinearAgentSessionDeliveries :many
 SELECT webhook_delivery_id, linear_session_id, workspace_id, responded_at, created_at FROM linear_agent_session_delivery
 WHERE linear_session_id = $1
