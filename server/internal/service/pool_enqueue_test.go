@@ -135,7 +135,12 @@ func TestPooledRetryOfTeamOnlyRunStaysTeamOnly(t *testing.T) {
 	if err != nil || child == nil {
 		t.Fatalf("MaybeRetryFailedTask: child=%v err=%v", child, err)
 	}
-	p.assertPlaced(t, child.ID, alive, PlacementTeam)
+	// Stax: an issue's retry waits on its machine (the rebalancer moves it
+	// after poolStickyOfflineGrace), and never on the attributed laptop.
+	if got := p.taskPlacement(t, util.UUIDToString(child.ID)).runtimeID; got == alive {
+		t.Fatalf("retry moved to %s right away", alive)
+	}
+	p.assertPlaced(t, child.ID, dead, PlacementHomeRuntime)
 }
 
 func TestPooledAssignAdmissionCountsAssignersMachine(t *testing.T) {
@@ -359,7 +364,10 @@ func TestPooledDocCommentEnqueue(t *testing.T) {
 	p.assertPlaced(t, task.ID, team, PlacementTeam)
 }
 
-func TestPooledRetryReplaces(t *testing.T) {
+// Stax: an issue's retry after its machine went offline waits there with its
+// session, rather than moving at once; the rebalancer moves it (fresh session)
+// if the machine is still offline after poolStickyOfflineGrace.
+func TestPooledIssueRetryWaitsOnItsMachine(t *testing.T) {
 	ctx := context.Background()
 	p := newPlacementFixture(t)
 	dead := p.poolRuntime(t, "dead server", "dead", testutil.Cols{"status": "offline"})
@@ -384,9 +392,9 @@ func TestPooledRetryReplaces(t *testing.T) {
 	if child == nil {
 		t.Fatal("no retry created")
 	}
-	p.assertPlaced(t, child.ID, alive, PlacementTeam)
-	if child.SessionID.Valid {
-		t.Errorf("retry kept session %q from the dead runtime", child.SessionID.String)
+	p.assertPlaced(t, child.ID, dead, PlacementHomeRuntime)
+	if child.SessionID.String != "dead-session" {
+		t.Errorf("retry session %q, want it to resume dead-session on the same machine (not %s)", child.SessionID.String, alive)
 	}
 }
 
