@@ -4761,8 +4761,9 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// An autopilot run whose dispatch was just stopped follows the new
 	// assignee's run (stax fork), but only one this handoff started: with
 	// suppress_run or a blocker nothing was started, and the run must not
-	// latch onto unrelated work such as a mention reply.
-	if issueRunTriggeredAgent(resp.RunOutcome) {
+	// latch onto unrelated work such as a mention reply. A coalesced outcome
+	// is excluded too: the handoff merged into a run something else started.
+	if resp.RunOutcome != nil && resp.RunOutcome.Status == DispatchQueued {
 		h.TaskService.AdoptHandoffDispatch(r.Context(), issue, stoppedRuns)
 	}
 	if issueRunTriggeredAgent(resp.RunOutcome) {
@@ -5673,7 +5674,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				stoppedRuns = h.stopPreviousAssigneeRuns(r.Context(), prevIssue, issue, actorType, actorID)
 			}
 			runOutcome = h.resolveIssueRun(r, issue, trigger, runDecided, req.Updates.SuppressRun, actorType, actorID, workspaceID, batchHandoffNote)
-			if issueRunTriggeredAgent(runOutcome) {
+			if runOutcome != nil && runOutcome.Status == DispatchQueued {
 				h.TaskService.AdoptHandoffDispatch(r.Context(), issue, stoppedRuns)
 			}
 			if issueRunTriggeredAgent(runOutcome) {
