@@ -247,27 +247,46 @@ func TestLinearSessionRerunAfterCancelReopensAndAnswers(t *testing.T) {
 	}
 }
 
-// A rerun of some other task leaves a cancelled run alone.
+// A rerun naming a task outside the run's chain leaves a cancelled run alone.
 func TestLinearSessionRerunOfUnrelatedTaskDoesNotAdopt(t *testing.T) {
 	ctx := context.Background()
 	f := dispatchCreateIssueAutopilot(t, "Linear session unrelated rerun")
 	linearSessionRun(t, f)
 
+	root, err := f.queries.GetAgentTask(ctx, f.taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.taskSvc.CancelTask(ctx, f.taskID); err != nil {
 		t.Fatalf("CancelTask: %v", err)
 	}
-	first, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, pgtype.UUID{}, pgtype.UUID{}, parseUUID(testUserID), false, nil)
+	fixture := dbfx.New(testPool, testWorkspaceID, testUserID)
+	unrelated := fixture.Task(t, util.UUIDToString(root.AgentID), dbfx.Cols{
+		"issue_id": util.UUIDToString(f.run.IssueID), "runtime_id": util.UUIDToString(root.RuntimeID), "status": "cancelled",
+	})
+	if _, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, parseUUID(unrelated), pgtype.UUID{}, parseUUID(testUserID), false, nil); err != nil {
+		t.Fatalf("RerunIssue: %v", err)
+	}
+	requireRunTask(t, f, f.taskID)
+}
+
+// A derived rerun ("run the assignee again", no task named) after a cancel
+// takes over the run too.
+func TestLinearSessionDerivedRerunAfterCancelAdopts(t *testing.T) {
+	ctx := context.Background()
+	f := dispatchCreateIssueAutopilot(t, "Linear session derived rerun")
+	poster := linearSessionRun(t, f)
+
+	if _, err := f.taskSvc.CancelTask(ctx, f.taskID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	poster.waitAnswers(t, 1)
+	task, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, pgtype.UUID{}, pgtype.UUID{}, parseUUID(testUserID), false, nil)
 	if err != nil {
 		t.Fatalf("RerunIssue: %v", err)
 	}
-	requireRunTask(t, f, f.taskID)
-	if _, err := f.taskSvc.CancelTask(ctx, first.ID); err != nil {
-		t.Fatalf("CancelTask: %v", err)
-	}
-	if _, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, first.ID, pgtype.UUID{}, parseUUID(testUserID), false, nil); err != nil {
-		t.Fatalf("RerunIssue: %v", err)
-	}
-	requireRunTask(t, f, f.taskID)
+	requireRunTask(t, f, task.ID)
+	poster.waitFor(t, linearagent.ActivityThought, "Picked up again in Multica.")
 }
 
 // A workflow handoff stops the previous assignee's dispatch and enqueues the
@@ -289,20 +308,19 @@ func TestLinearSessionHandoffAfterStopFollowsNewAssignee(t *testing.T) {
 	if _, err := testPool.Exec(ctx, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, f.run.IssueID, next); err != nil {
 		t.Fatal(err)
 	}
-	task, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, pgtype.UUID{}, pgtype.UUID{}, parseUUID(testUserID), false, nil)
-	if err != nil {
-		t.Fatalf("RerunIssue: %v", err)
-	}
+	taskID := parseUUID(fixture.Task(t, next, dbfx.Cols{
+		"issue_id": util.UUIDToString(f.run.IssueID), "runtime_id": util.UUIDToString(root.RuntimeID), "status": "queued",
+	}))
 	requireRunTask(t, f, f.taskID)
 	issue, err := f.queries.GetIssue(ctx, f.run.IssueID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.taskSvc.AdoptHandoffDispatch(ctx, issue, []pgtype.UUID{f.taskID})
-	requireRunTask(t, f, task.ID)
+	requireRunTask(t, f, taskID)
 
-	runTaskWithBudget(t, f.queries, task.ID, 1)
-	if _, err := f.taskSvc.CompleteTask(ctx, task.ID, []byte(`{"output":"Done by the next step."}`), "", "", "", false, "", ""); err != nil {
+	runTaskWithBudget(t, f.queries, taskID, 1)
+	if _, err := f.taskSvc.CompleteTask(ctx, taskID, []byte(`{"output":"Done by the next step."}`), "", "", "", false, "", ""); err != nil {
 		t.Fatalf("CompleteTask: %v", err)
 	}
 	requireRunStatus(t, f, "completed")

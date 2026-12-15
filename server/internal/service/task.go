@@ -6788,9 +6788,19 @@ func (s *TaskService) RerunIssue(ctx context.Context, issueID pgtype.UUID, sourc
 	}
 	// A rerun of a dispatch that was already cancelled replaced nothing
 	// above; it takes over the run only if nothing else in its chain is
-	// still running (stax fork).
-	if len(replacedIDs) == 0 && sourceTaskID.Valid {
-		s.adoptAfterCancel(ctx, issue, []pgtype.UUID{sourceTaskID}, task.ID)
+	// still running (stax fork). A rerun that names a task offers that task;
+	// a derived rerun ("run the assignee again") offers the run's own
+	// dispatch.
+	if len(replacedIDs) == 0 {
+		candidate := sourceTaskID
+		if !candidate.Valid {
+			if run, err := s.Queries.GetAutopilotRunByIssue(ctx, issueID); err == nil {
+				candidate = run.TaskID
+			}
+		}
+		if candidate.Valid {
+			s.adoptAfterCancel(ctx, issue, []pgtype.UUID{candidate}, task.ID)
+		}
 	}
 	slog.Info("issue rerun enqueued",
 		"task_id", util.UUIDToString(task.ID),

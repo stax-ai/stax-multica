@@ -325,6 +325,15 @@ func (r *Relay) OnTaskCancelled(ctx context.Context, taskID string) {
 	if err != nil {
 		return
 	}
+	// A rerun or handoff can take over the run between the check above and
+	// the claim, and OnRunResumed would then find nothing to reopen. Look
+	// once more and give the claim back if the run has moved on.
+	if latest, err := r.Queries.GetAutopilotRunByIssue(ctx, task.IssueID); err != nil || latest.ID != run.ID || latest.TaskID != current.TaskID {
+		if rerr := r.Queries.ReleaseLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID); rerr != nil {
+			slog.Warn("linear agent relay: release claim failed", "linear_session_id", sd.LinearSessionID, "error", rerr)
+		}
+		return
+	}
 	title := "The Multica run"
 	if ap, err := r.Queries.GetAutopilot(ctx, run.AutopilotID); err == nil && ap.Title != "" {
 		title = ap.Title
@@ -352,6 +361,9 @@ func (r *Relay) OnRunResumed(ctx context.Context, runID string) {
 	if err != nil || !run.WebhookDeliveryID.Valid {
 		return
 	}
+	// If OnTaskCancelled holds the claim but hasn't posted yet, RespondedAt
+	// is already set here, so this reopens it; if it claims after this
+	// check, it sees the moved dispatch and gives the claim back.
 	sd, err := r.Queries.GetLinearAgentSessionDelivery(ctx, run.WebhookDeliveryID)
 	if err != nil || !sd.RespondedAt.Valid {
 		return // never answered: the outcome will answer it
