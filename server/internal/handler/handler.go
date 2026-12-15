@@ -40,6 +40,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
 	"github.com/multica-ai/multica/server/internal/integrations/weixin"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
+	"github.com/multica-ai/multica/server/internal/linearagent"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/prhub"
@@ -488,7 +489,12 @@ type Handler struct {
 	// PRHub syncs repo-wide pull request state for the PR hub. Inert unless
 	// the GitHub App is configured; main.go starts it behind the pr_hub flag.
 	PRHub *prhub.Manager
-	cfg   Config
+
+	// LinearAgent calls Linear as the Linear agent app. Nil (disabled) unless
+	// LINEAR_AGENT_CLIENT_ID, LINEAR_AGENT_CLIENT_SECRET and
+	// LINEAR_AGENT_WEBHOOK_SECRET are set.
+	LinearAgent *linearagent.Client
+	cfg         Config
 }
 
 func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *events.Bus, emailService *service.EmailService, store storage.Storage, cfSigner *auth.CloudFrontSigner, analyticsClient analytics.Client, cfg Config, daemonHubs ...*daemonws.Hub) *Handler {
@@ -618,6 +624,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 		slog.Warn("github: PR hub sync disabled (invalid App private key)", "err", err)
 	}
 	h.PRHub = prhub.NewManager(hubClient, queries, h.publishPRHubChanged)
+	h.LinearAgent = linearagent.NewClientFromEnv()
 
 	return h
 }

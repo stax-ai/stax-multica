@@ -77,6 +77,12 @@ const (
 	// FactoryFloor gates the read-only factory floor page and GET /api/factory.
 	// Deployment-wide, on by default; FF_FACTORY_FLOOR=off turns it off.
 	FactoryFloor = "factory_floor"
+	// LinearAgents gates the Linear agent app ingress (POST
+	// /api/webhooks/linear-agent) and its replies into Linear agent sessions.
+	// Deployment-wide, on by default, and inert until LINEAR_AGENT_CLIENT_ID,
+	// LINEAR_AGENT_CLIENT_SECRET and LINEAR_AGENT_WEBHOOK_SECRET are set;
+	// FF_LINEAR_AGENTS=off turns it off.
+	LinearAgents = "linear_agents"
 )
 
 var frontendPublicFlags = []string{
@@ -107,6 +113,10 @@ func PRHubEnabled(ctx context.Context, flags *featureflag.Service) bool {
 
 func FactoryFloorEnabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, FactoryFloor, true)
+}
+
+func LinearAgentsEnabled(ctx context.Context, flags *featureflag.Service) bool {
+	return flags.IsEnabled(ctx, LinearAgents, true)
 }
 
 func LocalSearchIndexEnabled(ctx context.Context, flags *featureflag.Service) bool {

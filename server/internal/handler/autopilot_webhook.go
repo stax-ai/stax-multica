@@ -1066,6 +1066,12 @@ type persistDeliveryInput struct {
 // (existing-row, true, nil) after bumping attempt_count on the prior row.
 // Any other error bubbles up so the handler can 500 cleanly.
 func (h *Handler) persistInboundDelivery(r *http.Request, in persistDeliveryInput) (db.WebhookDelivery, bool, error) {
+	return h.persistInboundDeliveryCtx(r.Context(), in)
+}
+
+// persistInboundDeliveryCtx is persistInboundDelivery for callers without a
+// request, such as the Linear agent ingress after it has answered Linear.
+func (h *Handler) persistInboundDeliveryCtx(ctx context.Context, in persistDeliveryInput) (db.WebhookDelivery, bool, error) {
 	params := db.CreateWebhookDeliveryParams{
 		ID:              dbid.NewV7(),
 		WorkspaceID:     in.WorkspaceID,
@@ -1086,7 +1092,7 @@ func (h *Handler) persistInboundDelivery(r *http.Request, in persistDeliveryInpu
 		params.ContentType = pgtype.Text{String: in.ContentType, Valid: true}
 	}
 
-	delivery, err := h.Queries.CreateWebhookDelivery(r.Context(), params)
+	delivery, err := h.Queries.CreateWebhookDelivery(ctx, params)
 	if err == nil {
 		return delivery, false, nil
 	}
@@ -1094,14 +1100,14 @@ func (h *Handler) persistInboundDelivery(r *http.Request, in persistDeliveryInpu
 		return db.WebhookDelivery{}, false, err
 	}
 	// Dedupe collision: fetch the original row, bump attempt count.
-	existing, lookupErr := h.Queries.GetWebhookDeliveryByTriggerAndDedupe(r.Context(), db.GetWebhookDeliveryByTriggerAndDedupeParams{
+	existing, lookupErr := h.Queries.GetWebhookDeliveryByTriggerAndDedupe(ctx, db.GetWebhookDeliveryByTriggerAndDedupeParams{
 		TriggerID: in.TriggerID,
 		DedupeKey: pgtype.Text{String: in.DedupeKey, Valid: true},
 	})
 	if lookupErr != nil {
 		return db.WebhookDelivery{}, false, fmt.Errorf("lookup duplicate delivery: %w", lookupErr)
 	}
-	bumped, bumpErr := h.Queries.BumpWebhookDeliveryAttempt(r.Context(), existing.ID)
+	bumped, bumpErr := h.Queries.BumpWebhookDeliveryAttempt(ctx, existing.ID)
 	if bumpErr != nil {
 		// Still treat as duplicate; just log the bump failure so the
 		// operator can investigate, returning the row we DID read.
@@ -1126,6 +1132,19 @@ func (h *Handler) finaliseDeliveryTerminal(
 	errMsg string,
 	reasonCode ...string,
 ) {
+	h.finaliseDeliveryTerminalCtx(r.Context(), id, status, httpStatus, responseBody, errMsg, reasonCode...)
+}
+
+// finaliseDeliveryTerminalCtx is finaliseDeliveryTerminal without a request.
+func (h *Handler) finaliseDeliveryTerminalCtx(
+	ctx context.Context,
+	id pgtype.UUID,
+	status string,
+	httpStatus int,
+	responseBody any,
+	errMsg string,
+	reasonCode ...string,
+) {
 	bodyJSON, _ := json.Marshal(responseBody)
 	params := db.UpdateWebhookDeliveryTerminalParams{
 		ID:             id,
@@ -1139,14 +1158,14 @@ func (h *Handler) finaliseDeliveryTerminal(
 	if len(reasonCode) > 0 && reasonCode[0] != "" {
 		params.ReasonCode = pgtype.Text{String: reasonCode[0], Valid: true}
 	}
-	if _, err := h.Queries.UpdateWebhookDeliveryTerminal(r.Context(), params); err != nil {
+	if _, err := h.Queries.UpdateWebhookDeliveryTerminal(ctx, params); err != nil {
 		slog.Warn("webhook: finalise terminal failed",
 			"delivery_id", uuidToString(id),
 			"status", status,
 			"error", err,
 		)
 	}
-	h.Metrics.RecordWebhookDelivery(h.deliveryProvider(r.Context(), id), status)
+	h.Metrics.RecordWebhookDelivery(h.deliveryProvider(ctx, id), status)
 }
 
 // deliveryProvider best-effort reads the provider for a delivery id so the

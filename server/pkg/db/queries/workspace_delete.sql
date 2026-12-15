@@ -754,6 +754,13 @@ deleted_pr_hub_hidden_repos AS (
 )
 DELETE FROM pr_hub_saved_view WHERE pr_hub_saved_view.workspace_id = $1;
 
+-- name: DeleteWorkspaceLinearAgentRows :exec
+WITH deleted_linear_agent_session_deliveries AS (
+    DELETE FROM linear_agent_session_delivery
+    WHERE linear_agent_session_delivery.workspace_id = $1
+)
+DELETE FROM linear_agent_session WHERE linear_agent_session.workspace_id = $1;
+
 -- name: DeleteWorkspaceConnections :exec
 WITH deleted_github_installations AS (
     DELETE FROM github_installation

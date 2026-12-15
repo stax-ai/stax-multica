@@ -253,6 +253,11 @@ func (w *WebhookDeliveryWorker) complete(
 		return nil
 	}
 	w.h.Metrics.RecordWebhookDelivery(delivery.Provider, status)
+	if !runID.Valid {
+		// No run, so no run_done: a Linear agent session waiting on this
+		// delivery must be answered here (stax fork).
+		w.h.answerLinearAgentDeliveryWithoutRun(ctx, delivery.ID, reason)
+	}
 	return nil
 }
 

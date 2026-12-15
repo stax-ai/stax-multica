@@ -81,6 +81,8 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"github_pending_check_suite":         workspaceDelete,
 	"github_pending_installation":        workspaceDeleteKeep,
 	"github_pull_request":                workspaceDelete,
+	"linear_agent_session":               workspaceDelete,
+	"linear_agent_session_delivery":      workspaceDelete,
 	"pr_hub_hidden_repo":                 workspaceDelete,
 	"pr_hub_pull_request":                workspaceDelete,
 	"pr_hub_saved_view":                  workspaceDelete,

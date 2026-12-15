@@ -698,6 +698,19 @@ func (q *Queries) DeleteWorkspaceLeafData(ctx context.Context, workspaceID pgtyp
 	return err
 }
 
+const deleteWorkspaceLinearAgentRows = `-- name: DeleteWorkspaceLinearAgentRows :exec
+WITH deleted_linear_agent_session_deliveries AS (
+    DELETE FROM linear_agent_session_delivery
+    WHERE linear_agent_session_delivery.workspace_id = $1
+)
+DELETE FROM linear_agent_session WHERE linear_agent_session.workspace_id = $1
+`
+
+func (q *Queries) DeleteWorkspaceLinearAgentRows(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceLinearAgentRows, workspaceID)
+	return err
+}
+
 const deleteWorkspaceMCPCallLogs = `-- name: DeleteWorkspaceMCPCallLogs :exec
 DELETE FROM mcp_call_log
 WHERE workspace_id = $1

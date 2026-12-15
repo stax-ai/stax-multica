@@ -1781,6 +1781,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// GitHub App webhook (no Multica auth — requests are authenticated via
 	// HMAC-SHA256 signature in the handler) and post-install setup callback.
 	r.Post("/api/webhooks/github", h.HandleGitHubWebhook)
+	// Linear agent app (stax fork): AgentSessionEvent deliveries, signed with
+	// LINEAR_AGENT_WEBHOOK_SECRET. 404 unless the app is configured.
+	r.Post("/api/webhooks/linear-agent", h.HandleLinearAgentWebhook)
 	r.Get("/api/github/setup", h.GitHubSetupCallback)
 	// Slack OAuth callback (no Multica auth in the path — it is hit by Slack's
 	// browser redirect; the workspace/agent/initiator are recovered from the

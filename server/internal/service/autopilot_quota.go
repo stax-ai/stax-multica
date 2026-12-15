@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/entitlement"
+	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -515,8 +516,19 @@ func (s *AutopilotService) recoverPartialAutopilotRun(ctx context.Context, run d
 // FailAutopilotRunsByIssue keeps create_issue consumption immutable while
 // releasing any still-reserved run_only slots before deletion clears issue_id.
 func (s *AutopilotService) FailAutopilotRunsByIssue(ctx context.Context, issueID pgtype.UUID) error {
-	_, err := s.Queries.FailAutopilotRunsByIssue(ctx, issueID)
-	return err
+	rows, err := s.Queries.FailAutopilotRunsByIssue(ctx, issueID)
+	if err != nil {
+		return err
+	}
+	// Announce each settled run, like every other path that ends a run.
+	for _, row := range rows {
+		ap, err := s.Queries.GetAutopilot(ctx, row.AutopilotID)
+		if err != nil {
+			continue
+		}
+		s.publishRunDone(util.UUIDToString(ap.WorkspaceID), db.AutopilotRun{ID: row.ID, AutopilotID: row.AutopilotID}, "failed")
+	}
+	return nil
 }
 
 func (s *AutopilotService) AutopilotQuotaUsage(ctx context.Context, workspaceID pgtype.UUID) (AutopilotQuotaUsage, error) {

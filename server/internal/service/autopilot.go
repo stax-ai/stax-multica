@@ -668,7 +668,7 @@ func (s *AutopilotService) dispatchAutopilotRun(
 		if skipped, code := s.handleDispatchSkip(ctx, autopilot, run, err); skipped != nil {
 			return skipped, code, nil
 		}
-		s.failRun(ctx, run.ID, err.Error())
+		s.failRun(ctx, autopilot, run.ID, err.Error())
 		s.captureAutopilotRunFailed(autopilot, *run, source, err.Error())
 		return run, dispatch.ReasonInternalError, fmt.Errorf("check project access: %w", err)
 	}
@@ -694,7 +694,7 @@ func (s *AutopilotService) dispatchAutopilotRun(
 			if skipped, code := s.handleDispatchSkip(ctx, autopilot, run, err); skipped != nil {
 				return skipped, code, nil
 			}
-			s.failRun(ctx, run.ID, err.Error())
+			s.failRun(ctx, autopilot, run.ID, err.Error())
 			s.captureAutopilotRunFailed(autopilot, *run, source, err.Error())
 			return run, dispatchFailReasonCode(err), fmt.Errorf("dispatch create_issue: %w", err)
 		}
@@ -703,12 +703,12 @@ func (s *AutopilotService) dispatchAutopilotRun(
 			if skipped, code := s.handleDispatchSkip(ctx, autopilot, run, err); skipped != nil {
 				return skipped, code, nil
 			}
-			s.failRun(ctx, run.ID, err.Error())
+			s.failRun(ctx, autopilot, run.ID, err.Error())
 			s.captureAutopilotRunFailed(autopilot, *run, source, err.Error())
 			return run, dispatchFailReasonCode(err), fmt.Errorf("dispatch run_only: %w", err)
 		}
 	default:
-		s.failRun(ctx, run.ID, "unknown execution_mode: "+autopilot.ExecutionMode)
+		s.failRun(ctx, autopilot, run.ID, "unknown execution_mode: "+autopilot.ExecutionMode)
 		s.captureAutopilotRunFailed(autopilot, *run, source, "unknown execution_mode: "+autopilot.ExecutionMode)
 		return run, dispatch.ReasonInternalError, fmt.Errorf("unknown execution_mode: %s", autopilot.ExecutionMode)
 	}
@@ -1628,14 +1628,17 @@ func (s *AutopilotService) handleDispatchSkip(ctx context.Context, ap db.Autopil
 	return run, skipErr.code
 }
 
-func (s *AutopilotService) failRun(ctx context.Context, runID pgtype.UUID, reason string) {
-	if _, err := s.failAutopilotRun(ctx, autopilotRunFailure{
+func (s *AutopilotService) failRun(ctx context.Context, autopilot db.Autopilot, runID pgtype.UUID, reason string) {
+	updated, err := s.failAutopilotRun(ctx, autopilotRunFailure{
 		ID:            runID,
 		FailureReason: pgtype.Text{String: reason, Valid: true},
 		ReasonCode:    pgtype.Text{String: string(dispatch.ReasonInternalError), Valid: true},
-	}); err != nil {
+	})
+	if err != nil {
 		slog.Warn("failed to mark autopilot run as failed", "run_id", util.UUIDToString(runID), "error", err)
+		return
 	}
+	s.publishRunDone(util.UUIDToString(autopilot.WorkspaceID), updated, "failed")
 }
 
 // shouldSkipDispatch is the pre-flight admission check from MUL-1899.
