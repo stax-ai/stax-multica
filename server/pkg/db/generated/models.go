@@ -1651,6 +1651,23 @@ type LarkUserBinding struct {
 	BoundAt        pgtype.Timestamptz `json:"bound_at"`
 }
 
+type LinearAgentSession struct {
+	LinearSessionID       string             `json:"linear_session_id"`
+	WorkspaceID           pgtype.UUID        `json:"workspace_id"`
+	LinearIssueID         string             `json:"linear_issue_id"`
+	LinearIssueIdentifier string             `json:"linear_issue_identifier"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+}
+
+type LinearAgentSessionRun struct {
+	AutopilotRunID  pgtype.UUID        `json:"autopilot_run_id"`
+	LinearSessionID string             `json:"linear_session_id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	RespondedAt     pgtype.Timestamptz `json:"responded_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
 type MaintenanceJob struct {
 	ID             pgtype.UUID        `json:"id"`
 	JobType        string             `json:"job_type"`

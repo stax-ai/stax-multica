@@ -1,0 +1,73 @@
+package main
+
+import (
+	"context"
+
+	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/handler"
+	"github.com/multica-ai/multica/server/internal/linearagent"
+	"github.com/multica-ai/multica/server/pkg/featureflag"
+	"github.com/multica-ai/multica/server/pkg/protocol"
+)
+
+// registerLinearAgentListeners posts Multica outcomes back into Linear agent
+// sessions (stax fork). It does nothing unless the Linear agent app is
+// configured (h.LinearAgent non-nil) and the linear_agents flag is on.
+func registerLinearAgentListeners(bus *events.Bus, h *handler.Handler, flags *featureflag.Service) {
+	if h == nil || !h.LinearAgent.Enabled() {
+		return
+	}
+	relay := &linearagent.Relay{
+		Queries: h.Queries,
+		Poster:  h.LinearAgent,
+		Enabled: func(ctx context.Context) bool { return featureflags.LinearAgentsEnabled(ctx, flags) },
+	}
+	subscribeLinearAgentRelay(bus, relay)
+}
+
+// subscribeLinearAgentRelay wires the relay to task and comment events. Each
+// handler runs in its own goroutine: a Linear API call must never hold up the
+// synchronous bus.
+func subscribeLinearAgentRelay(bus *events.Bus, relay *linearagent.Relay) {
+	ctx := context.Background()
+	onTask := func(outcome string) events.Handler {
+		return func(e events.Event) {
+			payload, ok := e.Payload.(map[string]any)
+			if !ok {
+				return
+			}
+			taskID, _ := payload["task_id"].(string)
+			if taskID == "" {
+				return
+			}
+			go relay.OnTaskFinished(ctx, taskID, outcome)
+		}
+	}
+	bus.Subscribe(protocol.EventTaskCompleted, onTask(linearagent.TaskCompleted))
+	bus.Subscribe(protocol.EventTaskFailed, onTask(linearagent.TaskFailed))
+	bus.Subscribe(protocol.EventTaskCancelled, onTask(linearagent.TaskCancelled))
+
+	bus.Subscribe(protocol.EventCommentCreated, func(e events.Event) {
+		payload, ok := e.Payload.(map[string]any)
+		if !ok {
+			return
+		}
+		var issueID, content, authorType, authorID string
+		switch c := payload["comment"].(type) {
+		case handler.CommentResponse:
+			issueID, content, authorType, authorID = c.IssueID, c.Content, c.AuthorType, c.AuthorID
+		case map[string]any:
+			issueID, _ = c["issue_id"].(string)
+			content, _ = c["content"].(string)
+			authorType, _ = c["author_type"].(string)
+			authorID, _ = c["author_id"].(string)
+		default:
+			return
+		}
+		if authorType != "agent" || issueID == "" {
+			return
+		}
+		go relay.OnAgentComment(ctx, issueID, authorID, content)
+	})
+}
