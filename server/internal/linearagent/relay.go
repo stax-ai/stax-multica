@@ -175,20 +175,6 @@ func (r *Relay) runOutcome(ctx context.Context, run db.AutopilotRun, status stri
 			task = &t
 		}
 	}
-	// A completed run whose own chain has no completed attempt was finished
-	// by a replacement task (a reassigned or rerun dispatch is not linked as
-	// a retry): read the newest task completed on the issue since the run.
-	if status == RunCompleted && run.IssueID.Valid && (task == nil || task.Status != "completed") {
-		if tasks, err := r.Queries.ListTasksByIssue(ctx, run.IssueID); err == nil {
-			for i := range tasks { // newest first
-				t := tasks[i]
-				if t.Status == "completed" && !t.CreatedAt.Time.Before(run.CreatedAt.Time) {
-					task = &t
-					break
-				}
-			}
-		}
-	}
 	reason := ""
 	if run.FailureReason.Valid {
 		reason = strings.TrimSpace(run.FailureReason.String)
@@ -303,9 +289,8 @@ func (r *Relay) OnTaskCancelled(ctx context.Context, taskID string) {
 		return
 	}
 	// A cancellation is also how a queued task is replaced (reassigned to
-	// another agent, or rerun). Wait for a replacement to be enqueued, then
-	// answer only if the run is still open and nothing on the issue is left
-	// to run; otherwise the replacement's outcome settles the run.
+	// another agent, or rerun); a rerun enqueues its replacement just after
+	// the cancel. Wait, then answer only if this is still the run's dispatch.
 	wait := r.CancelSettle
 	if wait <= 0 {
 		wait = DefaultCancelSettle
@@ -315,19 +300,26 @@ func (r *Relay) OnTaskCancelled(ctx context.Context, taskID string) {
 		return
 	case <-time.After(wait):
 	}
-	if current, err := r.Queries.GetAutopilotRunByIssue(ctx, task.IssueID); err != nil || current.ID != run.ID {
+	// A replacement takes over the run's dispatch (autopilot_run.task_id), so
+	// look again: the cancelled task must still be in the open run's chain,
+	// with no attempt left running.
+	current, err := r.Queries.GetAutopilotRunByIssue(ctx, task.IssueID)
+	if err != nil || current.ID != run.ID {
 		return
 	}
-	tasks, err := r.Queries.ListTasksByIssue(ctx, task.IssueID)
-	if err != nil {
-		return
-	}
-	for _, t := range tasks {
+	found = false
+	for _, t := range r.dispatchChain(ctx, current) {
+		if t.ID == task.ID {
+			found = true
+		}
 		switch t.Status {
 		case "completed", "failed", "cancelled":
 		default:
 			return
 		}
+	}
+	if !found {
+		return
 	}
 	sd, err := r.Queries.ClaimLinearAgentSessionDeliveryResponse(ctx, run.WebhookDeliveryID)
 	if err != nil {

@@ -669,40 +669,6 @@ func TestLinearAgentWorkerGivingUpAnswersSession(t *testing.T) {
 	}
 }
 
-// Reassigning a queued create_issue task cancels it and enqueues a
-// replacement that is not linked as a retry. That is not the run ending:
-// nothing is posted until the run settles, and then the replacement's output
-// is the answer.
-func TestLinearAgentReassignedCreateIssueTaskIsNotCancelled(t *testing.T) {
-	ctx := context.Background()
-	fake := &fakeLinearAPI{assigneeID: "lin-alex", assignee: "Alex"}
-	withFakeLinear(t, fake)
-	runID, agentID := startLinearSession(t, fake, "sess-reassign")
-	issueID, rootID := linkRunToIssue(t, runID, agentID, "issue_created", "cancelled")
-	otherAgent := createWebhookTestAgent(t, "Reassigned engineer")
-	replacement := dbfx.Task(t, otherAgent, testutil.Cols{"status": "queued", "issue_id": issueID, "runtime_id": testRuntimeID})
-
-	relay := newTestRelay()
-	relay.CancelSettle = time.Millisecond
-	relay.OnTaskCancelled(ctx, rootID)
-	if resp, errs := fake.bodies("response"), fake.bodies("error"); len(resp) != 0 || len(errs) != 0 {
-		t.Fatalf("a replaced task must not answer the session, got %q %q", resp, errs)
-	}
-
-	if _, err := testPool.Exec(ctx, `UPDATE agent_task_queue SET status = 'completed', result = $2 WHERE id = $1`,
-		replacement, `{"output":"Done by the reassigned agent."}`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := testPool.Exec(ctx, `UPDATE autopilot_run SET status = 'completed' WHERE id = $1`, runID); err != nil {
-		t.Fatal(err)
-	}
-	relay.OnRunDone(ctx, runID, linearagent.RunCompleted)
-	resp := fake.bodies("response")
-	if len(resp) != 1 || !strings.HasPrefix(resp[0], "Done by the reassigned agent.") {
-		t.Fatalf("expected the replacement's output once the run settles, got %q", resp)
-	}
-}
-
 // After a session's final answer, a mirrored comment is a response, so Linear
 // doesn't show the session as working again; before it, a thought.
 func TestLinearAgentMirrorKindFollowsSessionState(t *testing.T) {

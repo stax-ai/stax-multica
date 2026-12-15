@@ -6714,6 +6714,7 @@ func (s *TaskService) RerunIssue(ctx context.Context, issueID pgtype.UUID, sourc
 	// asking an agent for another pass silently killed the pass it was still
 	// working on; interrupting an in-flight run is what CancelTask /
 	// `multica issue cancel-task` is for.
+	var replacedIDs []pgtype.UUID
 	clearPendingSlot := func() int {
 		var cancelled []db.AgentTaskQueue
 		// Atomic with the cancel: a pending coordinator task can already hold a
@@ -6739,6 +6740,7 @@ func (s *TaskService) RerunIssue(ctx context.Context, issueID pgtype.UUID, sourc
 			)
 		}
 		for _, t := range cancelled {
+			replacedIDs = append(replacedIDs, t.ID)
 			s.captureTaskCancelled(ctx, t)
 			s.ReconcileAgentStatus(ctx, t.AgentID)
 			s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, t)
@@ -6772,6 +6774,17 @@ func (s *TaskService) RerunIssue(ctx context.Context, issueID pgtype.UUID, sourc
 	}
 	if err != nil {
 		return nil, err
+	}
+	// A rerun that replaced an open autopilot run's queued dispatch takes
+	// over that run (stax fork; see adoptReplacementDispatch).
+	for _, id := range replacedIDs {
+		if err := adoptReplacementDispatch(ctx, s.Queries, issueID, id, task.ID); err != nil {
+			slog.Warn("rerun: move autopilot run to replacement task failed",
+				"issue_id", util.UUIDToString(issueID),
+				"task_id", util.UUIDToString(task.ID),
+				"error", err,
+			)
+		}
 	}
 	slog.Info("issue rerun enqueued",
 		"task_id", util.UUIDToString(task.ID),
