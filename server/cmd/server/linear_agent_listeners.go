@@ -63,6 +63,20 @@ func subscribeLinearAgentRelay(bus *events.Bus, relay *linearagent.Relay) {
 		go relay.OnTaskCancelled(ctx, taskID)
 	})
 
+	// A cancelled create_issue run picked up again by a rerun or a workflow
+	// handoff: the cancellation answer no longer stands.
+	bus.Subscribe(protocol.EventAutopilotRunResumed, func(e events.Event) {
+		payload, ok := e.Payload.(map[string]any)
+		if !ok {
+			return
+		}
+		runID, _ := payload["run_id"].(string)
+		if runID == "" {
+			return
+		}
+		go relay.OnRunResumed(ctx, runID)
+	})
+
 	bus.Subscribe(protocol.EventCommentCreated, func(e events.Event) {
 		payload, ok := e.Payload.(map[string]any)
 		if !ok {

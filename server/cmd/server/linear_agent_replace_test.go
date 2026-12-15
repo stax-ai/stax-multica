@@ -192,3 +192,142 @@ func TestLinearSessionRerunDispatchAnswersWithReplacementOutput(t *testing.T) {
 		t.Fatalf("expected the rerun's output once, got %q", got)
 	}
 }
+
+func (p *recordingPoster) has(kind, prefix string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, a := range p.acts {
+		if a.kind == kind && strings.HasPrefix(a.body, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *recordingPoster) waitFor(t *testing.T, kind, prefix string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !p.has(kind, prefix) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s activity starting %q; got %+v", kind, prefix, p.acts)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Cancelling the dispatch answers "cancelled"; a later rerun of it takes
+// over the run, reopens the session, and its output is the next answer.
+func TestLinearSessionRerunAfterCancelReopensAndAnswers(t *testing.T) {
+	ctx := context.Background()
+	f := dispatchCreateIssueAutopilot(t, "Linear session cancel then rerun")
+	poster := linearSessionRun(t, f)
+
+	if _, err := f.taskSvc.CancelTask(ctx, f.taskID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	if got := poster.waitAnswers(t, 1); len(got) != 1 || !strings.Contains(got[0], "was cancelled in Multica") {
+		t.Fatalf("expected the cancellation answer, got %q", got)
+	}
+
+	task, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, f.taskID, pgtype.UUID{}, parseUUID(testUserID), false, nil)
+	if err != nil {
+		t.Fatalf("RerunIssue: %v", err)
+	}
+	requireRunTask(t, f, task.ID)
+	poster.waitFor(t, linearagent.ActivityThought, "Picked up again in Multica.")
+
+	runTaskWithBudget(t, f.queries, task.ID, 1)
+	if _, err := f.taskSvc.CompleteTask(ctx, task.ID, []byte(`{"output":"Fixed after the cancel."}`), "", "", "", false, "", ""); err != nil {
+		t.Fatalf("CompleteTask: %v", err)
+	}
+	requireRunStatus(t, f, "completed")
+	got := poster.waitAnswers(t, 2)
+	if len(got) != 2 || !strings.HasPrefix(got[1], "response: Fixed after the cancel.") {
+		t.Fatalf("expected the rerun's output after the cancellation, got %q", got)
+	}
+}
+
+// A rerun of some other task leaves a cancelled run alone.
+func TestLinearSessionRerunOfUnrelatedTaskDoesNotAdopt(t *testing.T) {
+	ctx := context.Background()
+	f := dispatchCreateIssueAutopilot(t, "Linear session unrelated rerun")
+	linearSessionRun(t, f)
+
+	if _, err := f.taskSvc.CancelTask(ctx, f.taskID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	first, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, pgtype.UUID{}, pgtype.UUID{}, parseUUID(testUserID), false, nil)
+	if err != nil {
+		t.Fatalf("RerunIssue: %v", err)
+	}
+	requireRunTask(t, f, f.taskID)
+	if _, err := f.taskSvc.CancelTask(ctx, first.ID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	if _, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, first.ID, pgtype.UUID{}, parseUUID(testUserID), false, nil); err != nil {
+		t.Fatalf("RerunIssue: %v", err)
+	}
+	requireRunTask(t, f, f.taskID)
+}
+
+// A workflow handoff stops the previous assignee's dispatch and enqueues the
+// next assignee's run separately; the run follows the new run.
+func TestLinearSessionHandoffAfterStopFollowsNewAssignee(t *testing.T) {
+	ctx := context.Background()
+	f := dispatchCreateIssueAutopilot(t, "Linear session handoff")
+	poster := linearSessionRun(t, f)
+
+	root, err := f.queries.GetAgentTask(ctx, f.taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.taskSvc.CancelTask(ctx, f.taskID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	fixture := dbfx.New(testPool, testWorkspaceID, testUserID)
+	next := fixture.Agent(t, "Handoff target "+util.UUIDToString(f.run.ID)[:8], util.UUIDToString(root.RuntimeID))
+	if _, err := testPool.Exec(ctx, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, f.run.IssueID, next); err != nil {
+		t.Fatal(err)
+	}
+	task, err := f.taskSvc.RerunIssue(ctx, f.run.IssueID, pgtype.UUID{}, pgtype.UUID{}, parseUUID(testUserID), false, nil)
+	if err != nil {
+		t.Fatalf("RerunIssue: %v", err)
+	}
+	requireRunTask(t, f, f.taskID)
+	issue, err := f.queries.GetIssue(ctx, f.run.IssueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.taskSvc.AdoptHandoffDispatch(ctx, issue, []pgtype.UUID{f.taskID})
+	requireRunTask(t, f, task.ID)
+
+	runTaskWithBudget(t, f.queries, task.ID, 1)
+	if _, err := f.taskSvc.CompleteTask(ctx, task.ID, []byte(`{"output":"Done by the next step."}`), "", "", "", false, "", ""); err != nil {
+		t.Fatalf("CompleteTask: %v", err)
+	}
+	requireRunStatus(t, f, "completed")
+	got := poster.waitAnswers(t, 2)
+	if len(got) == 0 || !strings.HasPrefix(got[len(got)-1], "response: Done by the next step.") {
+		t.Fatalf("expected the next assignee's output as the last answer, got %q", got)
+	}
+}
+
+// Archiving the agent cancels its dispatch; the session is told, instead of
+// waiting forever.
+func TestLinearSessionArchivedAgentCancelIsReported(t *testing.T) {
+	ctx := context.Background()
+	f := dispatchCreateIssueAutopilot(t, "Linear session agent archived")
+	poster := linearSessionRun(t, f)
+
+	root, err := f.queries.GetAgentTask(ctx, f.taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.taskSvc.CancelTasksForArchivedAgent(ctx, root.AgentID); err != nil {
+		t.Fatalf("CancelTasksForArchivedAgent: %v", err)
+	}
+	got := poster.waitAnswers(t, 1)
+	if len(got) != 1 || !strings.Contains(got[0], "was cancelled in Multica") {
+		t.Fatalf("expected one cancelled answer, got %q", got)
+	}
+}

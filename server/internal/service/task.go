@@ -6786,6 +6786,12 @@ func (s *TaskService) RerunIssue(ctx context.Context, issueID pgtype.UUID, sourc
 			)
 		}
 	}
+	// A rerun of a dispatch that was already cancelled replaced nothing
+	// above; it takes over the run only if nothing else in its chain is
+	// still running (stax fork).
+	if len(replacedIDs) == 0 && sourceTaskID.Valid {
+		s.adoptAfterCancel(ctx, issue, []pgtype.UUID{sourceTaskID}, task.ID)
+	}
 	slog.Info("issue rerun enqueued",
 		"task_id", util.UUIDToString(task.ID),
 		"issue_id", util.UUIDToString(issueID),
@@ -6935,10 +6941,13 @@ func (s *TaskService) RecoverOrphanedTasksForRuntime(ctx context.Context, runtim
 // CancelTasksForArchivedAgent cancels every active task belonging to an agent
 // being archived and settles their recovery receipts in the same transaction.
 //
-// After commit, cancellation side effects are captured before chat tasks emit
+// After commit, cancellation side effects are captured before the tasks emit
 // task:cancelled so existing consumers can clear processing indicators, release
-// streams, and refresh chat state. The caller still publishes agent:archived;
-// non-chat tasks keep their existing behavior.
+// streams, and refresh chat state. The caller still publishes agent:archived.
+// Autopilot tasks emit it too (stax fork): a run_only task's own run, or an
+// issue task while its issue has an open create_issue run. That run settles
+// from the cancellation, and an external session waiting on it (a Linear
+// agent session) learns the work ended. Other issue tasks emit nothing.
 func (s *TaskService) CancelTasksForArchivedAgent(ctx context.Context, agentID pgtype.UUID) ([]db.AgentTaskQueue, error) {
 	cancelled, err := s.terminateTasksInTx(ctx, func(qtx *db.Queries) ([]db.AgentTaskQueue, error) {
 		tasks, err := qtx.CancelAgentTasksByAgent(ctx, agentID)
@@ -6955,11 +6964,21 @@ func (s *TaskService) CancelTasksForArchivedAgent(ctx context.Context, agentID p
 	}
 	s.CaptureCancelledTasks(ctx, cancelled)
 	for _, task := range cancelled {
-		if task.ChatSessionID.Valid {
+		if task.ChatSessionID.Valid || task.AutopilotRunID.Valid || s.issueHasOpenAutopilotRun(ctx, task.IssueID) {
 			s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, task)
 		}
 	}
 	return cancelled, nil
+}
+
+// issueHasOpenAutopilotRun reports whether an issue was created by an
+// autopilot run that has not settled yet.
+func (s *TaskService) issueHasOpenAutopilotRun(ctx context.Context, issueID pgtype.UUID) bool {
+	if !issueID.Valid {
+		return false
+	}
+	_, err := s.Queries.GetAutopilotRunByIssue(ctx, issueID)
+	return err == nil
 }
 
 func (s *TaskService) terminateTasksInTx(ctx context.Context, fail func(*db.Queries) ([]db.AgentTaskQueue, error)) ([]db.AgentTaskQueue, error) {
