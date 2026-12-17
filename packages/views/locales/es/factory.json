@@ -16,7 +16,13 @@
     "shipped": "Enviadas esta semana: {{count}}",
     "idle": "libre",
     "no_agents": "Aún no hay agentes. Crea uno para iniciar la línea.",
-    "no_webgl": "Este navegador no puede mostrar la planta en 3D."
+    "no_webgl": "Este navegador no puede mostrar la planta en 3D.",
+    "walk": "Recorrer la planta",
+    "overview": "Vista general",
+    "blocked": "Bloqueadas",
+    "week": "Enviadas · 7 días",
+    "full": "Pantalla completa",
+    "exit_full": "Salir de pantalla completa"
   },
   "card": {
     "working": "Trabajando en ello",
@@ -25,7 +31,8 @@
     "for": "desde hace {{duration}}",
     "napping": "Nada en el escritorio. Tomando una siesta.",
     "close": "Cerrar",
-    "open": "Abrir incidencia"
+    "open": "Abrir incidencia",
+    "chat": "Abrir chat con el agente"
   },
   "needs": {
     "title": "Necesita a una persona",
@@ -48,5 +55,22 @@
     "m": "{{m}} min",
     "hm": "{{h}} h {{m}} min",
     "dh": "{{d}} d {{h}} h"
+  },
+  "walk": {
+    "hint": "WASD o clic para moverte · Mayús para correr · Esc para salir",
+    "approach": "Acércate",
+    "yell": "Gritar",
+    "beer": "Cerveza",
+    "smoke": "Fumar",
+    "nap": "Siesta",
+    "local": "La reacción es local. No se envía ningún mensaje.",
+    "shout": "¡A ENVIAR!",
+    "cheers": "¡Salud!",
+    "sleeping": "Zzz…",
+    "working": "¡Enseguida, jefe!",
+    "waiting": "¡Estoy en la cola!",
+    "blocked": "¡Necesito ayuda!",
+    "idle": "¡Solo descansaba la vista!",
+    "visit": "Ir al agente"
   }
 }

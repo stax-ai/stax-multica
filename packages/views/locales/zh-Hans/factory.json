@@ -16,7 +16,13 @@
     "shipped": "本周交付：{{count}}",
     "idle": "空闲",
     "no_agents": "还没有智能体。创建一个即可启动产线。",
-    "no_webgl": "此浏览器无法显示 3D 车间。"
+    "no_webgl": "此浏览器无法显示 3D 车间。",
+    "walk": "逛车间",
+    "overview": "总览",
+    "blocked": "已阻塞",
+    "week": "近 7 天出货",
+    "full": "全屏",
+    "exit_full": "退出全屏"
   },
   "card": {
     "working": "正在处理",
@@ -25,7 +31,8 @@
     "for": "已 {{duration}}",
     "napping": "桌上没活，正在打盹。",
     "close": "关闭",
-    "open": "打开事项"
+    "open": "打开事项",
+    "chat": "与智能体聊天"
   },
   "needs": {
     "title": "需要人来处理",
@@ -48,5 +55,22 @@
     "m": "{{m}} 分钟",
     "hm": "{{h}} 小时 {{m}} 分钟",
     "dh": "{{d}} 天 {{h}} 小时"
+  },
+  "walk": {
+    "hint": "按 WASD 或点击移动 · 按住 Shift 奔跑 · 按 Esc 退出",
+    "approach": "请靠近一点",
+    "yell": "喊话",
+    "beer": "喝啤酒",
+    "smoke": "抽烟",
+    "nap": "打盹",
+    "local": "仅在当前画面中互动，不会发送消息。",
+    "shout": "快出货！",
+    "cheers": "干杯！",
+    "sleeping": "呼呼…",
+    "working": "收到，老板！",
+    "waiting": "我在排队！",
+    "blocked": "帮我一把！",
+    "idle": "我只是闭目养神！",
+    "visit": "走到智能体旁边"
   }
 }

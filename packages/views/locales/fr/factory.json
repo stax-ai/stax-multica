@@ -16,7 +16,13 @@
     "shipped": "Livrés cette semaine : {{count}}",
     "idle": "au repos",
     "no_agents": "Aucun agent pour l'instant. Créez-en un pour lancer la chaîne.",
-    "no_webgl": "Ce navigateur ne peut pas afficher l'atelier en 3D."
+    "no_webgl": "Ce navigateur ne peut pas afficher l'atelier en 3D.",
+    "walk": "Se promener",
+    "overview": "Vue d’ensemble",
+    "blocked": "Bloquées",
+    "week": "Expédiées · 7 j",
+    "full": "Plein écran",
+    "exit_full": "Quitter le plein écran"
   },
   "card": {
     "working": "En cours",
@@ -25,7 +31,8 @@
     "for": "depuis {{duration}}",
     "napping": "Rien sur le bureau. Petite sieste.",
     "close": "Fermer",
-    "open": "Ouvrir le ticket"
+    "open": "Ouvrir le ticket",
+    "chat": "Ouvrir le chat avec l’agent"
   },
   "needs": {
     "title": "Besoin d'une personne",
@@ -48,5 +55,22 @@
     "m": "{{m}} min",
     "hm": "{{h}} h {{m}} min",
     "dh": "{{d}} j {{h}} h"
+  },
+  "walk": {
+    "hint": "ZQSD ou clic pour bouger · Maj pour courir · Échap pour quitter",
+    "approach": "Rapprochez-vous",
+    "yell": "Crier",
+    "beer": "Bière",
+    "smoke": "Fumer",
+    "nap": "Sieste",
+    "local": "Réaction locale. Aucun message envoyé.",
+    "shout": "ON EXPÉDIE !",
+    "cheers": "Santé !",
+    "sleeping": "Zzz…",
+    "working": "J’y suis, chef !",
+    "waiting": "J’attends mon tour !",
+    "blocked": "Un coup de main !",
+    "idle": "Je reposais mes yeux !",
+    "visit": "Rejoindre un agent"
   }
 }

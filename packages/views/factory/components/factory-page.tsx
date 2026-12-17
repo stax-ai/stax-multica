@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Building2, X } from "@multica/ui/icons";
+import { Building2, MessageCircle, X } from "@multica/ui/icons";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { useTheme } from "@multica/ui/components/common/theme-provider";
 import { useFeatureEnabled } from "@multica/core/config";
@@ -14,10 +14,11 @@ import { useT } from "../../i18n";
 import { CollectionPageState } from "../../layout/collection-page";
 import { PageHeader } from "../../layout/page-header";
 import { AppLink } from "../../navigation";
-import { buildStations, type FloorCard } from "../lib/floor";
+import { buildStations, type FloorCard, type Station } from "../lib/floor";
 import { useDuration } from "../lib/use-duration";
 import { FactoryBoard } from "./factory-board";
-import { FactoryScene, type SceneLabels, type ScenePick } from "./factory-scene";
+import { FactoryScene } from "./factory-scene";
+import type { ScenePick } from "../lib/scene";
 import { NeedsHuman } from "./needs-human";
 
 function Header() {
@@ -32,14 +33,15 @@ function Header() {
   );
 }
 
-function PickCard({ pick, name, onClose }: { pick: ScenePick; name: string; onClose: () => void }) {
+function PickCard({ pick, station, onClose }: { pick: ScenePick; station: Station; onClose: () => void }) {
   const { t } = useT("factory");
   const p = useWorkspacePaths();
   const since = useDuration();
-  const card = pick.card;
+  const { name, id } = station.agent;
+  const card = station.cards.find((c) => c.issue.id === pick.issueId) ?? station.cards[0];
   const state = (c: FloorCard) => c.state === "working" ? t(($) => $.card.working) : c.state === "blocked" ? t(($) => $.card.blocked) : t(($) => $.card.waiting);
   return (
-    <div role="dialog" aria-label={name} className="absolute top-12 right-3 w-72 rounded-md border bg-popover p-3 text-popover-foreground shadow-floating">
+    <div role="dialog" aria-label={name} className="absolute top-3 right-3 z-10 w-72 max-w-[calc(100%-1.5rem)] rounded-md border bg-popover p-3 text-popover-foreground shadow-floating">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="truncate text-body font-medium">{name}</span>
         <IconButton label={t(($) => $.card.close)} size="icon-xs" onClick={onClose}><X /></IconButton>
@@ -54,6 +56,9 @@ function PickCard({ pick, name, onClose }: { pick: ScenePick; name: string; onCl
           <p className="text-caption text-muted-foreground">{state(card)} {t(($) => $.card.for, { duration: since(card.since) })}</p>
         </div>
       )}
+      <AppLink href={p.chatWithAgent(id)} className="mt-3 flex items-center gap-1.5 text-caption font-medium text-brand hover:underline">
+        <MessageCircle className="size-4" />{t(($) => $.card.chat)}
+      </AppLink>
     </div>
   );
 }
@@ -61,20 +66,9 @@ function PickCard({ pick, name, onClose }: { pick: ScenePick; name: string; onCl
 function FactoryPageContent({ wsId }: { wsId: string }) {
   const { t } = useT("factory");
   const { resolvedTheme } = useTheme();
-  const since = useDuration();
   const { data, isLoading, isError } = useQuery(factoryOptions(wsId));
   const [pick, setPick] = useState<ScenePick | null>(null);
   const stations = useMemo(() => (data ? buildStations(data) : []), [data]);
-  const working = stations.filter((s) => s.mood === "working").length;
-  const labels = useMemo<SceneLabels>(() => ({
-    idle: t(($) => $.floor.idle),
-    inbox: t(($) => $.floor.inbox),
-    shipped: (count) => t(($) => $.floor.shipped, { count }),
-    tag: (card, more) => [
-      card.issue.identifier + (more > 0 ? " +" + more : ""),
-      card.state === "blocked" ? t(($) => $.card.blocked) : since(card.since),
-    ],
-  }), [t, since]);
 
   if (isLoading) return <CollectionPageState icon={Building2} title={t(($) => $.page.loading)} />;
   if (isError || !data) return <CollectionPageState icon={Building2} tone="destructive" title={t(($) => $.page.unavailable)} />;
@@ -82,30 +76,20 @@ function FactoryPageContent({ wsId }: { wsId: string }) {
   const picked = pick ? stations.find((s) => s.agent.id === pick.agentId) : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
-      <section aria-label={t(($) => $.floor.label)} className="flex flex-col gap-2">
-        <p className="text-caption text-muted-foreground">
-          {t(($) => $.floor.summary, { working, stuck: data.blocked.length })} · {t(($) => $.floor.hint)}
-        </p>
-        <div className="relative h-[clamp(26rem,62vh,46rem)] overflow-hidden rounded-lg border">
-          {stations.length === 0
-            ? <CollectionPageState icon={Building2} title={t(($) => $.floor.no_agents)} />
-            : (
-              <FactoryScene
-                stations={stations}
-                shipped={data.shipped_7d}
-                dark={resolvedTheme !== "light"}
-                labels={labels}
-                onPick={setPick}
-                label={t(($) => $.floor.label)}
-                resetLabel={t(($) => $.floor.reset)}
-                tourLabel={t(($) => $.floor.tour)}
-                stopTourLabel={t(($) => $.floor.stop_tour)}
-                noWebgl={t(($) => $.floor.no_webgl)}
-              />
-            )}
-          {pick && picked && <PickCard pick={pick} name={picked.agent.name} onClose={() => setPick(null)} />}
-        </div>
-      </section>
+      {stations.length === 0
+        ? <CollectionPageState icon={Building2} title={t(($) => $.floor.no_agents)} />
+        : (
+          <FactoryScene
+            key={JSON.stringify(stations.map((s) => [s.agent.id, s.agent.name]))}
+            stations={stations}
+            blocked={data.blocked.length}
+            shipped={data.shipped_7d}
+            dark={resolvedTheme !== "light"}
+            onPick={setPick}
+          >
+            {pick && picked && <PickCard pick={pick} station={picked} onClose={() => setPick(null)} />}
+          </FactoryScene>
+        )}
       <NeedsHuman items={data.blocked} />
       <FactoryBoard stations={stations} />
     </div>
@@ -125,7 +109,7 @@ export function FactoryPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Header />
-      {ready ? <FactoryPageContent wsId={wsId} /> : (!enabled || !isLoading) && (
+      {ready ? <FactoryPageContent key={wsId} wsId={wsId} /> : (!enabled || !isLoading) && (
         <CollectionPageState icon={Building2} title={t(($) => $.page.disabled)} />
       )}
     </div>
