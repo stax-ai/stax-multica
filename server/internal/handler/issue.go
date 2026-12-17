@@ -4770,7 +4770,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if resp.RunOutcome != nil && resp.RunOutcome.Status == DispatchQueued {
 		h.TaskService.AdoptHandoffDispatch(r.Context(), issue, stoppedRuns)
 	}
-	h.syncDeferredAutopilotRun(r.Context(), deferAutopilotSync, issue)
+	h.syncDeferredAutopilotRun(r.Context(), deferAutopilotSync, issue, stoppedRuns, resp.RunOutcome)
 	if issueRunTriggeredAgent(resp.RunOutcome) {
 		h.archiveActorInboxOnAgentTrigger(r.Context(), workspaceID, uuidToString(issue.ID), actorType, actorID)
 	}
@@ -5686,7 +5686,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			if runOutcome != nil && runOutcome.Status == DispatchQueued {
 				h.TaskService.AdoptHandoffDispatch(r.Context(), issue, stoppedRuns)
 			}
-			h.syncDeferredAutopilotRun(r.Context(), deferAutopilotSync, issue)
+			h.syncDeferredAutopilotRun(r.Context(), deferAutopilotSync, issue, stoppedRuns, runOutcome)
 			if issueRunTriggeredAgent(runOutcome) {
 				h.archiveActorInboxOnAgentTrigger(r.Context(), workspaceID, issueID, actorType, actorID)
 			}

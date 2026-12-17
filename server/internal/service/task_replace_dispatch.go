@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -177,10 +178,10 @@ func (s *TaskService) adoptAfterCancel(ctx context.Context, issue db.Issue, canc
 // AdoptHandoffDispatch lets an open create_issue autopilot run follow the
 // run an issue update just started for the issue's assignee (stax fork): a
 // workflow handoff or a reassign. cancelledIDs are the tasks the update
-// stopped (stopPreviousAssigneeRuns); when it stopped none, because the
-// dispatch was stopped before the update, the run's latest dispatch attempt
-// is offered instead. The replacement is the assignee's newest unfinished
-// task on the issue.
+// stopped (stopPreviousAssigneeRuns). The run's latest dispatch attempt is
+// offered after them: the dispatch may have been stopped before the update,
+// while the update stopped only unrelated runs (or none). The replacement is
+// the assignee's newest unfinished task on the issue.
 func (s *TaskService) AdoptHandoffDispatch(ctx context.Context, issue db.Issue, cancelledIDs []pgtype.UUID) {
 	if !issue.AssigneeID.Valid {
 		return
@@ -190,12 +191,11 @@ func (s *TaskService) AdoptHandoffDispatch(ctx context.Context, issue db.Issue, 
 		slog.Warn("handoff: list issue tasks failed", "issue_id", util.UUIDToString(issue.ID), "error", err)
 		return
 	}
+	if id := latestDispatchAttempt(ctx, s.Queries, issue.ID, tasks); id.Valid && !slices.Contains(cancelledIDs, id) {
+		cancelledIDs = append(cancelledIDs[:len(cancelledIDs):len(cancelledIDs)], id)
+	}
 	if len(cancelledIDs) == 0 {
-		id := latestDispatchAttempt(ctx, s.Queries, issue.ID, tasks)
-		if !id.Valid {
-			return
-		}
-		cancelledIDs = []pgtype.UUID{id}
+		return
 	}
 	for _, t := range tasks {
 		if isTerminalTaskStatus(t.Status) {
