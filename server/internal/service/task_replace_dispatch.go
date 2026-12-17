@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -174,18 +175,26 @@ func (s *TaskService) adoptAfterCancel(ctx context.Context, issue db.Issue, canc
 	}
 }
 
-// AdoptHandoffDispatch lets an open create_issue autopilot run follow a
-// workflow handoff (stax fork): stopPreviousAssigneeRuns cancels the
-// previous assignee's runs and the new assignee's run is enqueued
-// separately. cancelledIDs are the stopped tasks; the replacement is the new
-// assignee's newest unfinished task on the issue.
+// AdoptHandoffDispatch lets an open create_issue autopilot run follow the
+// run an issue update just started for the issue's assignee (stax fork): a
+// workflow handoff or a reassign. cancelledIDs are the tasks the update
+// stopped (stopPreviousAssigneeRuns). The run's latest dispatch attempt is
+// offered after them: the dispatch may have been stopped before the update,
+// while the update stopped only unrelated runs (or none). The replacement is
+// the assignee's newest unfinished task on the issue.
 func (s *TaskService) AdoptHandoffDispatch(ctx context.Context, issue db.Issue, cancelledIDs []pgtype.UUID) {
-	if len(cancelledIDs) == 0 || !issue.AssigneeID.Valid {
+	if !issue.AssigneeID.Valid {
 		return
 	}
 	tasks, err := s.Queries.ListTasksByIssue(ctx, issue.ID) // newest first
 	if err != nil {
 		slog.Warn("handoff: list issue tasks failed", "issue_id", util.UUIDToString(issue.ID), "error", err)
+		return
+	}
+	if id := latestDispatchAttempt(ctx, s.Queries, issue.ID, tasks); id.Valid && !slices.Contains(cancelledIDs, id) {
+		cancelledIDs = append(cancelledIDs[:len(cancelledIDs):len(cancelledIDs)], id)
+	}
+	if len(cancelledIDs) == 0 {
 		return
 	}
 	for _, t := range tasks {
@@ -204,4 +213,21 @@ func (s *TaskService) AdoptHandoffDispatch(ctx context.Context, issue db.Issue, 
 			return
 		}
 	}
+}
+
+// latestDispatchAttempt returns the newest task in the open create_issue
+// run's dispatch chain, or an invalid UUID when the issue has no open run.
+// tasks are the issue's tasks, newest first.
+func latestDispatchAttempt(ctx context.Context, q *db.Queries, issueID pgtype.UUID, tasks []db.AgentTaskQueue) pgtype.UUID {
+	run, err := q.GetAutopilotRunByIssue(ctx, issueID)
+	if err != nil || !run.TaskID.Valid {
+		return pgtype.UUID{}
+	}
+	chain := dispatchChainIDs(run.TaskID, tasks)
+	for _, t := range tasks {
+		if chain[t.ID] {
+			return t.ID
+		}
+	}
+	return run.TaskID
 }
