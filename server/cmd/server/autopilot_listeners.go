@@ -39,6 +39,11 @@ func registerAutopilotListeners(bus *events.Bus, svc *service.AutopilotService) 
 		if !statusChanged {
 			return
 		}
+		// The handler settles the run itself once the update's run is
+		// enqueued (stax fork; see handler.PayloadDeferAutopilotSync).
+		if deferred, _ := payload[handler.PayloadDeferAutopilotSync].(bool); deferred {
+			return
+		}
 		// HTTP UpdateIssue sends handler.IssueResponse. Background writers
 		// (broadcastIssueUpdated) send the IssueToMap map. The id and status
 		// are the only fields this gate needs; the stored row decides the run.

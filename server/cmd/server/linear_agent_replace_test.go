@@ -56,6 +56,12 @@ func (p *recordingPoster) waitAnswers(t *testing.T, n int) []string {
 // and wires the relay to the fixture's bus with the autopilot listeners.
 func linearSessionRun(t *testing.T, f linkedIssueAutopilotFixture) *recordingPoster {
 	t.Helper()
+	return linearSessionRunSettle(t, f, 50*time.Millisecond)
+}
+
+// linearSessionRunSettle is linearSessionRun with the relay's cancel settle.
+func linearSessionRunSettle(t *testing.T, f linkedIssueAutopilotFixture, settle time.Duration) *recordingPoster {
+	t.Helper()
 	ctx := context.Background()
 	deliveryID := dbid.NewV7()
 	if _, err := testPool.Exec(ctx, `UPDATE autopilot_run SET webhook_delivery_id = $2 WHERE id = $1`, f.run.ID, deliveryID); err != nil {
@@ -73,7 +79,7 @@ func linearSessionRun(t *testing.T, f linkedIssueAutopilotFixture) *recordingPos
 		Queries:      f.queries,
 		Poster:       poster,
 		Retry:        linearagent.Retry{Attempts: 1},
-		CancelSettle: 50 * time.Millisecond,
+		CancelSettle: settle,
 	})
 	return poster
 }

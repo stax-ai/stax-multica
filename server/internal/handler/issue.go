@@ -4721,6 +4721,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if handoff != nil {
 		updatedPayload["workflow_handoff"] = workflowHandoffPayload(issue, handoff, h.workflowHandoffBrief(r.Context(), issue, handoff), willRun)
 	}
+	deferAutopilotSync := willRun && statusChanged
+	if deferAutopilotSync {
+		updatedPayload[PayloadDeferAutopilotSync] = true
+	}
 	h.publish(protocol.EventIssueUpdated, workspaceID, actorType, actorID, updatedPayload)
 	if attachmentsChanged {
 		// The full owner snapshot must be admitted before an auxiliary event at
@@ -4766,6 +4770,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if resp.RunOutcome != nil && resp.RunOutcome.Status == DispatchQueued {
 		h.TaskService.AdoptHandoffDispatch(r.Context(), issue, stoppedRuns)
 	}
+	h.syncDeferredAutopilotRun(r.Context(), deferAutopilotSync, issue)
 	if issueRunTriggeredAgent(resp.RunOutcome) {
 		h.archiveActorInboxOnAgentTrigger(r.Context(), workspaceID, uuidToString(issue.ID), actorType, actorID)
 	}
@@ -5661,6 +5666,10 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			if handoff != nil {
 				batchPayload["workflow_handoff"] = workflowHandoffPayload(issue, handoff, h.workflowHandoffBrief(r.Context(), issue, handoff), willRun)
 			}
+			deferAutopilotSync := willRun && statusChanged
+			if deferAutopilotSync {
+				batchPayload[PayloadDeferAutopilotSync] = true
+			}
 			h.publish(protocol.EventIssueUpdated, workspaceID, actorType, actorID, batchPayload)
 
 			// Reassignment does not cancel existing tasks (#4963 / MUL-4113) —
@@ -5677,6 +5686,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			if runOutcome != nil && runOutcome.Status == DispatchQueued {
 				h.TaskService.AdoptHandoffDispatch(r.Context(), issue, stoppedRuns)
 			}
+			h.syncDeferredAutopilotRun(r.Context(), deferAutopilotSync, issue)
 			if issueRunTriggeredAgent(runOutcome) {
 				h.archiveActorInboxOnAgentTrigger(r.Context(), workspaceID, issueID, actorType, actorID)
 			}
