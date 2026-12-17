@@ -16,7 +16,13 @@
     "shipped": "Entregues nesta semana: {{count}}",
     "idle": "livre",
     "no_agents": "Ainda não há agentes. Crie um para iniciar a linha.",
-    "no_webgl": "Este navegador não consegue mostrar o chão de fábrica em 3D."
+    "no_webgl": "Este navegador não consegue mostrar o chão de fábrica em 3D.",
+    "walk": "Andar pela fábrica",
+    "overview": "Visão geral",
+    "blocked": "Bloqueadas",
+    "week": "Enviadas · 7 dias",
+    "full": "Tela cheia",
+    "exit_full": "Sair da tela cheia"
   },
   "card": {
     "working": "Trabalhando nisso",
@@ -25,7 +31,8 @@
     "for": "há {{duration}}",
     "napping": "Nada na mesa. Tirando um cochilo.",
     "close": "Fechar",
-    "open": "Abrir issue"
+    "open": "Abrir issue",
+    "chat": "Abrir chat com o agente"
   },
   "needs": {
     "title": "Precisa de uma pessoa",
@@ -48,5 +55,22 @@
     "m": "{{m}} min",
     "hm": "{{h}} h {{m}} min",
     "dh": "{{d}} d {{h}} h"
+  },
+  "walk": {
+    "hint": "WASD ou clique para andar · Shift para correr · Esc para sair",
+    "approach": "Chegue mais perto",
+    "yell": "Gritar",
+    "beer": "Cerveja",
+    "smoke": "Fumar",
+    "nap": "Cochilar",
+    "local": "A reação é local. Nenhuma mensagem é enviada.",
+    "shout": "MANDA VER!",
+    "cheers": "Saúde!",
+    "sleeping": "Zzz…",
+    "working": "É pra já, chefe!",
+    "waiting": "Estou na fila!",
+    "blocked": "Preciso de ajuda!",
+    "idle": "Só descansei os olhos!",
+    "visit": "Ir até o agente"
   }
 }

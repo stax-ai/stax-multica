@@ -16,7 +16,13 @@
     "shipped": "本週交付：{{count}}",
     "idle": "閒置",
     "no_agents": "還沒有代理。建立一個即可啟動產線。",
-    "no_webgl": "此瀏覽器無法顯示 3D 車間。"
+    "no_webgl": "此瀏覽器無法顯示 3D 車間。",
+    "walk": "逛逛車間",
+    "overview": "總覽",
+    "blocked": "已封鎖",
+    "week": "最近 7 天出貨",
+    "full": "全螢幕",
+    "exit_full": "離開全螢幕"
   },
   "card": {
     "working": "正在處理",
@@ -25,7 +31,8 @@
     "for": "已 {{duration}}",
     "napping": "桌上沒事，正在打盹。",
     "close": "關閉",
-    "open": "開啟事項"
+    "open": "開啟事項",
+    "chat": "與 AI 代理聊天"
   },
   "needs": {
     "title": "需要人來處理",
@@ -48,5 +55,22 @@
     "m": "{{m}} 分鐘",
     "hm": "{{h}} 小時 {{m}} 分鐘",
     "dh": "{{d}} 天 {{h}} 小時"
+  },
+  "walk": {
+    "hint": "按 WASD 或點擊移動 · 按住 Shift 跑步 · 按 Esc 離開",
+    "approach": "請靠近一點",
+    "yell": "喊話",
+    "beer": "喝啤酒",
+    "smoke": "抽菸",
+    "nap": "打盹",
+    "local": "只在目前畫面中互動，不會傳送訊息。",
+    "shout": "快出貨！",
+    "cheers": "乾杯！",
+    "sleeping": "呼呼…",
+    "working": "收到，老闆！",
+    "waiting": "我在排隊！",
+    "blocked": "幫我一下！",
+    "idle": "我只是閉目養神！",
+    "visit": "走到 AI 代理旁邊"
   }
 }

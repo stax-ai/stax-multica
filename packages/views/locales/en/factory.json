@@ -8,7 +8,7 @@
   "floor": {
     "label": "3D factory floor",
     "summary": "Working: {{working}} · Blocked: {{stuck}}",
-    "hint": "Drag to turn, scroll to zoom, click a box or an agent",
+    "hint": "Drag to rotate · Scroll to zoom · Select an agent or a parcel on its desk",
     "tour": "Tour",
     "stop_tour": "Stop tour",
     "reset": "Reset view",
@@ -16,7 +16,13 @@
     "shipped": "Shipped this week: {{count}}",
     "idle": "idle",
     "no_agents": "No agents yet. Create one to start the line.",
-    "no_webgl": "This browser can't show the 3D floor."
+    "no_webgl": "This browser can't show the 3D floor.",
+    "walk": "Walk the floor",
+    "overview": "Overview",
+    "blocked": "Blocked",
+    "week": "Shipped · 7d",
+    "full": "Full screen",
+    "exit_full": "Exit full screen"
   },
   "card": {
     "working": "Working on it",
@@ -25,7 +31,8 @@
     "for": "for {{duration}}",
     "napping": "Nothing on the desk. Taking a nap.",
     "close": "Close",
-    "open": "Open issue"
+    "open": "Open issue",
+    "chat": "Open agent chat"
   },
   "needs": {
     "title": "Needs a human",
@@ -48,5 +55,22 @@
     "m": "{{m}}m",
     "hm": "{{h}}h {{m}}m",
     "dh": "{{d}}d {{h}}h"
+  },
+  "walk": {
+    "hint": "WASD or click to move · Shift to run · Esc to exit",
+    "approach": "Move closer",
+    "yell": "Yell",
+    "beer": "Beer",
+    "smoke": "Smoke",
+    "nap": "Nap",
+    "local": "Local reaction only. No message is sent.",
+    "shout": "SHIP IT!",
+    "cheers": "Cheers!",
+    "sleeping": "Zzz…",
+    "working": "On it, boss!",
+    "waiting": "I’m in line!",
+    "blocked": "I need a hand!",
+    "idle": "I was resting my eyes!",
+    "visit": "Walk to agent"
   }
 }
