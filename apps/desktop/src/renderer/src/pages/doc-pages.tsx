@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { DocPage, DocHistoryPage, DocsHomePage } from "@multica/views/docs";
 export function DocRoute() {
   return <DocPage docId={useParams().id ?? ""} restoreScroll />;

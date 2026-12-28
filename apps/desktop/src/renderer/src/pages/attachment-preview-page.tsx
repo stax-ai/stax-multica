@@ -1,4 +1,4 @@
-import { useParams, useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router";
 import { AttachmentPreviewPage } from "@multica/views/attachments";
 import { ErrorBoundary } from "@multica/ui/components/common/error-boundary";
 

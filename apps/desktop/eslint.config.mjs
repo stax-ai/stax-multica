@@ -66,7 +66,7 @@ export default [
         {
           paths: [
             {
-              name: "react-router-dom",
+              name: "react-router",
               importNames: ["useNavigate", "Navigate"],
               message:
                 "Direct navigation from application code breaks the Coordinator protocol (MUL-4741). Use the navigation adapter from src/platform instead.",

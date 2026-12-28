@@ -4,7 +4,7 @@ import {
   RouterProvider,
   useParams,
   useRouteError,
-} from "react-router-dom";
+} from "react-router";
 import { AlertTriangle, RotateCw, X } from "@multica/ui/icons";
 import { useAuthStore } from "@multica/core/auth";
 import { setCurrentWorkspace } from "@multica/core/platform";
