@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, render, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router";
 
 // vi.hoisted shared state for all the stores / hooks the layout consumes.
 const state = vi.hoisted(() => ({

@@ -1,4 +1,4 @@
-import type { DataRouter } from "react-router-dom";
+import type { DataRouter } from "react-router";
 import type { QueryClient } from "@tanstack/react-query";
 import type {
   ExternalScrollSource,

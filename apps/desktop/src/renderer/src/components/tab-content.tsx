@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { RouterProvider } from "react-router-dom";
+import { RouterProvider } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ScrollRestorationProvider } from "@multica/views/platform";
 import { useActiveGroup, useTabStore } from "@/stores/tab-store";

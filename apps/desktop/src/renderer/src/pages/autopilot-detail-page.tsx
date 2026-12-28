@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { AutopilotDetailPage as AutopilotDetail } from "@multica/views/autopilots/components";
 
 export function AutopilotDetailPage() {
